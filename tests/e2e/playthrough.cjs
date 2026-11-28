@@ -146,6 +146,8 @@ const first = keyFor('N');
 await page.keyboard.down(first);
 await until(`!window.__fold.establishing()`, 'the establishing view to end');
 await page.keyboard.up(first);
+// (the line comes up on the frame after the view ends, which on a slow software renderer is a while later)
+await until(`(document.querySelector('.hint.show')?.textContent ?? '').length > 0`, 'the intro line');
 assert.match(await text('.hint.show'), /道が途切れている/, 'the intro says that the road is broken, and nothing more');
 assert.ok(!/E|操作盤|折/.test(await text('.hint.show')), 'it names no key and no console');
 await look('the-start');
