@@ -78,7 +78,7 @@ console.log('realtime: auto picks low / medium / high by the GPU name, and a cho
   // the distance 3 s of W covers at 60 steps a second (the debug hook runs the game without drawing)
   const ref = await page.evaluate((yaw) => {
     const f = window.__fold;
-    f.teleport([-10, 3, 0]);
+    f.teleport([-9, 3, -3]); // (the west end of the north road: a straight of six cells, 24 m, east)
     f.setYaw(yaw);
     const x0 = f.game.player.pos.x;
     f.simulate(3, ['KeyW']);
@@ -89,7 +89,7 @@ console.log('realtime: auto picks low / medium / high by the GPU name, and a cho
       new Promise((resolve) => {
         const f = window.__fold;
         const g = f.game;
-        f.teleport([-10, 3, 0]);
+        f.teleport([-9, 3, -3]); // (the west end of the north road: a straight of six cells, 24 m, east)
         f.setYaw(yaw);
         f.simulate(0.5); // (stand still: no speed carried over)
         // hold the page to ms per frame: a frame callback does not start before ms after the one before it
@@ -125,10 +125,12 @@ console.log('realtime: auto picks low / medium / high by the GPU name, and a cho
   );
   const fps = run.frames / run.wall;
   // the cap: a frame simulates at most 0.25 s, so down to 4 frames a second the game keeps the clock, and below it runs at 0.25 s per frame
+  // (0.8 of it: frames on a shared runner come unevenly, and one longer than the owed time can carry loses the rest; the bug this
+  // guards against, a fixed 0.05 s step a frame, gives 0.05 * fps, about a quarter of this at 4 frames a second)
   const expected = Math.min(1, 0.25 * fps);
-  console.log(`realtime: ${fps.toFixed(1)} frames/s; game time ${run.game.toFixed(2)} s in ${run.wall.toFixed(2)} s of the clock (expected at least ${(0.85 * expected).toFixed(2)} of it); 3 s of W moved ${run.dx.toFixed(2)} m against ${ref.toFixed(2)} m at 60 steps a second`);
+  console.log(`realtime: ${fps.toFixed(1)} frames/s; game time ${run.game.toFixed(2)} s in ${run.wall.toFixed(2)} s of the clock (expected at least ${(0.8 * expected).toFixed(2)} of it); 3 s of W moved ${run.dx.toFixed(2)} m against ${ref.toFixed(2)} m at 60 steps a second`);
   assert.ok(fps < 8, `the test holds the page to a few frames a second (${fps})`);
-  assert.ok(run.game / run.wall >= 0.85 * expected, `game time ran at ${(run.game / run.wall).toFixed(2)} of the clock`);
+  assert.ok(run.game / run.wall >= 0.8 * expected, `game time ran at ${(run.game / run.wall).toFixed(2)} of the clock`);
   assert.ok(run.dx >= 0.8 * expected * ref && run.dx <= 1.15 * ref, `W moved ${run.dx} m, at 60 steps a second ${ref} m`);
   await page.close();
 }

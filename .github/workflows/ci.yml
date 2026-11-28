@@ -19,13 +19,41 @@ jobs:
       - run: npm test
       - run: npm run validate
       - run: npm run build
+      # every browser check of `npm run e2e` must be in one of the e2e job's shards below
+      - name: Check the e2e shards cover npm run e2e
+        run: |
+          node -e "
+            const fs = require('fs');
+            const want = require('./package.json').scripts.e2e.match(/tests\/e2e\/([a-z-]+)\.cjs/g).map((s) => s.slice(10, -4));
+            const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+            const have = [...ci.matchAll(/scripts: ([a-z -]+)/g)].flatMap((m) => m[1].trim().split(/ +/));
+            const missing = want.filter((s) => !have.includes(s));
+            const twice = have.filter((s, i) => have.indexOf(s) !== i);
+            if (missing.length || twice.length) { console.error('missing', missing, 'twice', twice); process.exit(1); }
+          "
 
   # The browser checks (tests/e2e): the built game is served by `vite preview` and driven by Playwright's Chromium, which
   # draws WebGL in software (SwiftShader: tests/e2e/browser.cjs passes the flags on Linux). The shots and the demo reject a
   # blank frame (png.cjs), so a runner that drew nothing fails here instead of passing on an empty canvas.
+  # The scripts are split into shards that run side by side: in software WebGL one runner needs more than 20 minutes for all of
+  # them (ui alone takes about 8-10).
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: a
+            scripts: walk demo hints shots diorama realtime
+          - name: b
+            scripts: ui
+          - name: c
+            scripts: feel drag
+          - name: d
+            scripts: playthrough
+          - name: e
+            scripts: mechanics
     env:
       BASE_URL: http://127.0.0.1:4196/
       SHOTS_OUT: ${{ github.workspace }}/artifacts/shots
@@ -52,11 +80,12 @@ jobs:
           for i in $(seq 1 30); do curl -sf "$BASE_URL" > /dev/null && exit 0; sleep 1; done
           cat preview.log
           exit 1
-      - run: npm run e2e
+      - name: Run the shard's scripts
+        run: for s in ${{ matrix.scripts }}; do node tests/e2e/$s.cjs || exit 1; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-shots
+          name: e2e-shots-${{ matrix.name }}
           path: |
             artifacts/
             preview.log
