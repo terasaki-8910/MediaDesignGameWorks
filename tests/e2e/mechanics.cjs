@@ -418,9 +418,11 @@ await page.close();
     await r(() => {
       window.__low = 99;
       window.__sway = 0;
+      window.__secs = null;
       const tick = () => {
         const l = window.__fold.live();
         if (l.swing) {
+          window.__secs = l.swing.seconds;
           window.__low = Math.min(window.__low, l.pos[1]);
           window.__sway = Math.max(window.__sway, window.__fold.game.rig.sway);
         }
@@ -429,8 +431,9 @@ await page.close();
       tick();
     });
     await R.keyboard.press('Space');
-    await R.waitForFunction(() => !!window.__fold.live().swing, null, { polling: 'raf', timeout: 20000 });
-    const seconds = await r(() => window.__fold.live().swing.seconds);
+    // (noted by the frame loop above: on a slow runner the swing can be over before a separate read)
+    await R.waitForFunction(() => window.__secs !== null, null, { polling: 'raf', timeout: 20000 });
+    const seconds = await r(() => window.__secs);
     await R.waitForFunction(() => window.__fold.cell() === '-12,3,6' && !window.__fold.live().swing, null, { polling: 'raf', timeout: 20000 });
     const result = { seconds, low: await r(() => window.__low), sway: await r(() => window.__sway) };
     await R.close();
