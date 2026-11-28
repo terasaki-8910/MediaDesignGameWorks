@@ -135,6 +135,14 @@ const game0 = await F(() => window.__fold.game.time);
 const yaw = await F(() => window.__fold.game.rig.yaw);
 forward = [-Math.sin(yaw), -Math.cos(yaw)];
 right = [Math.cos(yaw), -Math.sin(yaw)];
+// every line the hint box shows, noted as it comes: on a slow runner a screenshot can take longer than the 9 s the intro stays
+await F(() => {
+  window.__hintLog = [];
+  new MutationObserver(() => {
+    const t = document.querySelector('.hint.show')?.textContent ?? '';
+    if (t && window.__hintLog.at(-1) !== t) window.__hintLog.push(t);
+  }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+});
 await page.waitForTimeout(700);
 // (one read, so a slow frame cannot end the view between the two questions: while it runs the intro text waits)
 const seen = await F(() => ({ establishing: window.__fold.establishing(), hint: document.querySelector('.hint.show') !== null }));
@@ -146,8 +154,11 @@ const first = keyFor('N');
 await page.keyboard.down(first);
 await until(`!window.__fold.establishing()`, 'the establishing view to end');
 await page.keyboard.up(first);
-assert.match(await text('.hint.show'), /道が途切れている/, 'the intro says that the road is broken, and nothing more');
-assert.ok(!/E|操作盤|折/.test(await text('.hint.show')), 'it names no key and no console');
+// (the line comes up on the frame after the view ends, which on a slow software renderer is a while later)
+await until(`window.__hintLog.length > 0`, 'the intro line');
+const intro = await F(() => window.__hintLog[0]);
+assert.match(intro, /道が途切れている/, 'the intro says that the road is broken, and nothing more');
+assert.ok(!/E|操作盤|折/.test(intro), 'it names no key and no console');
 await look('the-start');
 
 let state = s1.start;
