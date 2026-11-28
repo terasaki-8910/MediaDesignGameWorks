@@ -1,6 +1,6 @@
 // E2E check of the three clarity changes of the play: the feel of a fold (a pull-back, an overshoot, a settle; a shake and
-// dust at the stop; a note for each joined path), the marks of the sections' exits, and the path lines that the Fold Mode
-// preview of the path cube lays on its ghost. It drives the game through the review mode's hooks (?shots=1&debug=1: the
+// dust at the stop; a note for each joined path), the marks of the sections' exits, and the Fold Mode preview of the path
+// cube (the real cube turns to the pose of each option, so the faces that will look up show). It drives the game through the review mode's hooks (?shots=1&debug=1: the
 // frames are stepped by hand, so every run sees the same thing) and looks at what is drawn.
 // Needs a running build: `npm run build && npm run preview` (or set BASE_URL to a deployment).
 // FEEL_OUT=<dir> also saves the frames it looks at, for looking at.
@@ -209,7 +209,7 @@ const frames = async (label, index, patch, cell, group, consoleId, key) => {
 await frames('cube', 1, S1, [0, 3, 0], 'g_cube', 'c_roll', 'c_roll:x90');
 await F(() => window.__feel.until(1));
 
-// ---- the preview of the path cube: its lines are laid over the ghost, up face and sides, not the face that looks down ----
+// ---- the preview of the path cube: the real cube turns to the pose of the option on view, so the faces that will look up show ----
 await F(() => {
   window.__feel.scene(1, window.__feel.s1, [0, 3, 0]);
   window.__feel.g.uiShot('fold');
@@ -217,23 +217,26 @@ await F(() => {
 });
 const previewKeys = ['c_roll:x90', 'c_roll:x180', 'c_roll:x270'];
 const looks = [];
+let before = null;
 for (let option = 0; option < previewKeys.length; option++) {
   const info = await F(() => {
-    const w = window.__feel.w;
-    const holder = w.previewInlay;
-    return holder
-      ? { groups: holder.children.length, glass: holder.children.map((c) => c.getObjectByName('kit:M_path_glass')?.material.emissiveIntensity) }
-      : null;
+    const p = window.__feel.w.previewInfo();
+    const q = p && p.quaternion;
+    const e = p && p.exact;
+    return p && { group: p.group, k: p.k, held: p.held, skin: p.skin, dot: Math.abs(q[0] * e[0] + q[1] * e[1] + q[2] * e[2] + q[3] * e[3]) };
   });
-  assert.ok(info, `option ${option + 1}: the lines of the faces after the roll are laid on the ghost`);
-  assert.deepEqual(info.glass, [1.5, 0.9], 'the up face brighter than the sides');
+  assert.ok(info, `option ${option + 1}: the preview is on the cube`);
+  assert.equal(info.group, 'g_cube');
+  assert.equal(info.k, 1, 'the cube has come to the pose of the option');
+  assert.ok(info.dot > 1 - 1e-9, `option ${option + 1}: the cube stands exactly in the pose the option leaves it in`);
   const on = await take(`preview-cube-${previewKeys[option].replace(':', '-')}`);
-  await F(() => { window.__feel.w.previewInlay.visible = false; window.__feel.draw(); });
-  const off = decodePng(await page.screenshot());
-  await F(() => { window.__feel.w.previewInlay.visible = true; window.__feel.draw(); });
-  looks.push(`${previewKeys[option]}: ${(diffFraction(on, off, 6) * 100).toFixed(2)} %`);
-  assert.ok(diffFraction(on, off, 6) > 0.0005, `option ${option + 1}: the lines change the picture`);
-  // the same option from straight above, without the panel: the cube's own lines dim, the lines of the turned cube bright
+  if (before) {
+    const d = diffFraction(on, before, 6);
+    looks.push(`${previewKeys[option]}: ${(d * 100).toFixed(2)} % of the frame differs from the option before`);
+    assert.ok(d > 0.003, `option ${option + 1} shows another pose of the cube than option ${option} (${(d * 100).toFixed(3)} %)`);
+  }
+  before = on;
+  // the same option from straight above, without the panel: the faces that will look up
   await F(() => {
     const g = window.__feel.g;
     const V = g.engine.camera.position.constructor;
@@ -252,10 +255,11 @@ for (let option = 0; option < previewKeys.length; option++) {
   });
   await F(() => { window.__fold.press('KeyD'); window.__feel.draw(75); });
 }
-console.log(`  cube preview, the share of the frame the laid lines change: ${looks.join('; ')}`);
-// leaving Fold Mode takes them away
-await F(() => { window.__fold.press('Escape'); window.__feel.draw(3); });
-assert.equal(await F(() => window.__feel.w.previewInlay), null, 'no lines once Fold Mode is closed');
+console.log(`  cube preview: ${looks.join('; ')}`);
+// leaving Fold Mode takes it away, and the cube is back where the puzzle has it
+await F(() => { window.__fold.press('Escape'); window.__feel.draw(60); });
+assert.equal(await F(() => window.__feel.w.previewInfo()), null, 'no preview once Fold Mode is closed');
+assert.ok(await F(() => { const w = window.__feel.w; return w.pivots.get('g_cube').quaternion.angleTo(w.groupQuaternion('g_cube', window.__feel.g.state)) < 1e-6; }), 'and the cube is in its own pose');
 
 // ---- the street (the biggest fold) ----
 await frames('street', 2, { ...S1, g_tower: 1 }, [10, 3, -2], 'g_street', 'c_h', 'c_h:set1');

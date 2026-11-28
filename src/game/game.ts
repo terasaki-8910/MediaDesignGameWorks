@@ -1,7 +1,7 @@
 // Game loop and state machine: title -> play <-> fold mode -> fold animation -> ... -> finale -> clear.
 import * as THREE from 'three';
-import { CompiledStage, actionKey, step } from '../core/compile.ts';
-import { DIRS, SIDES, cellFloor, cellKey, type Side } from '../core/math.ts';
+import { CompiledStage, actionKey } from '../core/compile.ts';
+import { cellFloor, cellKey } from '../core/math.ts';
 import { resolveSlots } from '../core/slots.ts';
 import { nextAction, remainingActions, solveSection } from '../core/solver.ts';
 import type { Tunables } from '../core/tunables.ts';
@@ -30,7 +30,10 @@ import { Stepper } from './stepper.ts';
 import { Telemetry, clientInfo, defaultConsent } from './telemetry.ts';
 import { loadVrmAvatar } from './vrmAvatar.ts';
 import { loadWandererAvatar, type WandererAvatar } from './wandererAvatar.ts';
-import { World, type EdgeMarker } from './world.ts';
+import { awayFrom, edgeMarks, topCentre, visibleCaptions, type Mark } from './edgeMarks.ts';
+import { lineScale } from './previewLook.ts';
+import { litTiles, reachChange, type LitTile } from './reach.ts';
+import { World } from './world.ts';
 
 export interface Revision { revision: number; updated: string; recent: { date: string; summary: string }[] }
 export interface GameData { stage: StageFile; tunables: Tunables; revision: Revision; build: string }
@@ -187,6 +190,11 @@ export class Game {
   /** Fold Mode's drag, while a pointer holds the handle or the group, and the cursor the canvas shows. */
   private drag: DragSession | null = null;
   private handleHot = 0;
+  /** The floor tiles Fold Mode's preview has lit (the option on view), and how many of them can be seen and the markers for the rest. */
+  private lit: LitTile[] = [];
+  private edgeState: { seen: number; marks: Mark[] } = { seen: 0, marks: [] };
+  /** Where the preview's two captions stand in the world (the group's top where it is now, and where it will be), and whether it is blocked; null while none is shown. */
+  private anchors: { now: THREE.Vector3 | null; then: THREE.Vector3; blocked: boolean } | null = null;
   private cursor = '';
   /** A point of the group to take hold of, for the debug hook `grabPoint` (null until it has been asked for). */
   private bodyProbe: THREE.Vector3 | null = null;
@@ -637,6 +645,7 @@ export class Game {
     this.rig.update(dt, this.input, this.player.pos, { ...this.settings, distance: tun.camera.distance }, this.mode === 'play' && !this.establish, this.mode === 'fold' && !this.input.grabbing);
     this.world.applyShake(this.engine.camera, this.settings.reduceMotion); // (the stop of a fold shakes it a little; none with reduceMotion)
     this.updateGrabView(dt); // (the handle and the cursor stand where the camera has put the picture)
+    this.updateEdgeMarks();
     if (this.mode === 'play' || this.mode === 'fold' || this.mode === 'anim') {
       this.telemetry.samplePosition(this.player.cell);
       this.perfClock += dt;
@@ -735,12 +744,15 @@ export class Game {
     const f = this.fold!;
     const opt = f.options[f.index];
     const target = this.cs.apply(this.state, opt.action);
-    const markers = this.edgeChanges(opt.action);
-    this.world.preview(opt.action, opt.blockedBy, markers);
     const c = this.cs.consoles.get(f.console)!;
     const g = this.cs.groups.get(c.controls)!;
-    const reach = this.reachChange(target, cellKey(c.at));
+    // (the panel counts the tiles this fold opens from the console's cell, and the preview lights the same ones; a blocked fold opens nothing)
+    const reach = reachChange(this.cs, this.state, target, cellKey(c.at));
     const blocked = opt.blockedBy.length > 0;
+    this.lit = blocked ? [] : litTiles(this.cs, target, reach.gained);
+    this.anchors = this.captionAnchors(g.id, target, blocked);
+    this.world.setReduceMotion(this.settings.reduceMotion);
+    this.world.preview(opt.action, opt.blockedBy, this.lit, this.lineScale());
     this.hud.fold({
       title: g.label?.ja ?? g.id,
       index: f.index,
@@ -749,9 +761,33 @@ export class Game {
       blocked: blocked ? opt.blockedBy.map((b) => this.moduleName(b)).join('、') : null,
       fix: blocked ? this.blockerFix(opt.blockedBy) : null,
       frees: blocked ? [] : this.freedActions(f.console, target),
-      opens: reach.gained,
-      closes: reach.lost,
+      opens: reach.gained.length,
+      closes: reach.lost.length,
     });
+  }
+
+  /**
+   * Where the two captions of the preview stand: on the part of the group that is away from where it will be, and on the part of it
+   * that is away from where it is now (no 'now' caption for a group that turns about its own middle: it stays where it is).
+   */
+  private captionAnchors(group: string, target: PuzzleState, blocked: boolean) {
+    const of = (s: PuzzleState) => this.cs.worldBoxes(s).filter((b) => this.cs.modules.find((m) => m.id === b.module)?.group === group);
+    const was = of(this.state);
+    const will = of(target);
+    const now = awayFrom(was, will);
+    const then = awayFrom(will, was) ?? topCentre(will);
+    if (!then) return null;
+    return { now: now && new THREE.Vector3(now.x, now.y, now.z), then: new THREE.Vector3(then.x, then.y, then.z), blocked };
+  }
+
+  /** How much wider the preview's lines are drawn than their base width, so that they are about as wide on the screen in every section and window (previewLook.lineScale). */
+  private lineScale(): number {
+    const canvas = this.engine.renderer.domElement;
+    const height = canvas.clientHeight || 1;
+    const view = this.dioramaOf('fold');
+    const pose = view.pose(this.engine.camera.aspect);
+    const metre = height / (2 * pose.pos.distanceTo(view.centre) * Math.tan(THREE.MathUtils.degToRad(pose.fov) / 2));
+    return lineScale(metre);
   }
 
   /** Where the thing in the way can be moved from, e.g. 腕の塔は「塔の操作盤（岩棚）」で動かせる. Prefers a console the player can walk to. */
@@ -789,22 +825,6 @@ export class Game {
           out.push(`「${c.label?.ja ?? id}」で「${this.actionLabel(o.action)}」ができるようになる`);
     }
     return out.slice(0, 2);
-  }
-
-  /** How many tiles become reachable / unreachable from where the player stands. */
-  private reachChange(target: PuzzleState, cell: string): { gained: number; lost: number } {
-    const region = (s: PuzzleState) => {
-      const wm = this.cs.walkMap(s);
-      const r = wm.region.get(cell);
-      return new Set([...wm.region].filter(([, v]) => v === r).map(([k]) => k));
-    };
-    const now = region(this.state);
-    const next = region(target);
-    let gained = 0;
-    let lost = 0;
-    for (const k of next) if (!now.has(k)) gained++;
-    for (const k of now) if (!next.has(k)) lost++;
-    return { gained, lost };
   }
 
   private updateFold() {
@@ -926,7 +946,7 @@ export class Game {
       f.index = near;
       f.browsed.add(near);
       this.sound.select();
-      this.showFoldOption(); // (the ghost, the preview lines and the panel follow the stop that is nearest)
+      this.showFoldOption(); // (the colours, the tiles and the panel follow the stop that is nearest)
     }
   }
 
@@ -947,6 +967,7 @@ export class Game {
     this.showFoldOption();
     this.world.settleDrag(d.shown, { refused: r.kind === 'blocked', reduceMotion: this.settings.reduceMotion, durationScale: this.foldScale }, () => {
       this.drag = null;
+      if (this.fold) this.showFoldOption(); // (the group is home, and the puzzle's own state has taken the preview away: the option on view is shown again)
     });
   }
 
@@ -967,9 +988,12 @@ export class Game {
     });
   }
 
-  /** The panel and the preview while the group is held near the pose it started in: no ghost, and a line that says letting go changes nothing. */
+  /** The panel and the preview while the group is held near the pose it started in: no colours or tiles, and a line that says letting go changes nothing. */
   private showFoldRest() {
     const f = this.fold!;
+    this.lit = [];
+    this.anchors = null;
+    this.world.setReduceMotion(this.settings.reduceMotion);
     this.world.preview(null, [], []);
     const g = this.cs.groups.get(this.cs.consoles.get(f.console)!.controls)!;
     this.hud.fold({
@@ -1007,6 +1031,41 @@ export class Game {
       this.time,
       this.settings.reduceMotion,
     );
+  }
+
+  /**
+   * The lit tiles that cannot be seen (off the window, under the panel or a caption) are pointed to from the edge, with a count:
+   * what the picture shows and what the markers add up to are the panel's number (edgeMarks.ts).
+   */
+  private updateEdgeMarks() {
+    const canvas = this.engine.renderer.domElement;
+    const view = { width: canvas.clientWidth || 1, height: canvas.clientHeight || 1 };
+    const cam = this.engine.camera;
+    if (this.mode !== 'fold') {
+      this.edgeState = { seen: 0, marks: [] };
+      this.hud.edgeMarks([]);
+      this.hud.captions([]);
+      return;
+    }
+    cam.updateMatrixWorld();
+    const covered = this.hud.coverRects();
+    // the captions: where the group is now, and where it will be
+    const a = this.anchors;
+    const spots = a
+      ? ([['now', a.now], ['then', a.then]] as const).flatMap(([kind, at]) => {
+          const p = at && toPixel(cam, at, view);
+          return p ? [{ ...p, kind: kind as 'now' | 'then', blocked: a.blocked }] : [];
+        })
+      : [];
+    this.hud.captions(visibleCaptions(spots, view, covered));
+    if (!this.lit.length) {
+      this.edgeState = { seen: 0, marks: [] };
+      this.hud.edgeMarks([]);
+      return;
+    }
+    const points = this.lit.map((t) => toPixel(cam, new THREE.Vector3(t.x, t.y, t.z), view) ?? { x: view.width / 2, y: view.height * 3 });
+    this.edgeState = edgeMarks(points, view, covered);
+    this.hud.edgeMarks(this.edgeState.marks);
   }
 
   /** Take the mouse lock back after Fold Mode (a key press is no gesture the browser accepts for this: the next click takes it if it refused). */
@@ -1079,6 +1138,9 @@ export class Game {
     if (!committed) this.world.endDrag(); // (a fold that goes on from where the pointer let go of the group keeps what the drag set up)
     this.world.handle.show(false);
     this.setCursor('');
+    this.lit = [];
+    this.anchors = null;
+    this.world.setReduceMotion(this.settings.reduceMotion);
     this.world.preview(null, [], []);
     this.hud.fold(null);
     this.hud.holdHint(false);
@@ -1268,36 +1330,6 @@ export class Game {
     }
   }
 
-  /** Edges that a candidate action would open or close, for the preview markers and panel counts. */
-  private edgeChanges(a: Action): EdgeMarker[] {
-    const now = this.cs.walkMap(this.state);
-    const next = this.cs.walkMap(this.cs.apply(this.state, a));
-    const out: EdgeMarker[] = [];
-    const seen = new Set<string>();
-    const edgeId = (k: string, s: Side) => {
-      const t = (next.tiles.get(k) ?? now.tiles.get(k))!;
-      const n = cellKey(step(t.cell, s));
-      return [k, n].sort().join('|');
-    };
-    const isOpen = (wm: typeof now, k: string, s: Side) => !!wm.tiles.get(k)?.open[s];
-    for (const wm of [next, now])
-      for (const t of wm.tiles.values())
-        for (const s of SIDES) {
-          const a1 = isOpen(next, t.key, s);
-          const b1 = isOpen(now, t.key, s);
-          if (a1 === b1) continue;
-          const other = wm.tiles.get(cellKey(step(t.cell, s)));
-          if (other && other.module === t.module) continue; // a moving module's own seams are not news
-          const id = edgeId(t.key, s);
-          if (seen.has(id)) continue;
-          seen.add(id);
-          const f = cellFloor(t.cell);
-          const d = DIRS[s];
-          out.push({ pos: new THREE.Vector3(f[0] + d[0] * 2, t.floorY, f[2] + d[2] * 2), side: s, kind: a1 ? 'open' : 'close' });
-        }
-    return out;
-  }
-
   actionLabel(a: Action): string {
     if (a.kind === 'set') {
       const g = this.cs.groups.get(a.group)!;
@@ -1337,6 +1369,20 @@ export class Game {
         return true;
       },
       openFold: (id: string) => this.openFold(id),
+      /** What Fold Mode's preview shows now (null when it shows nothing): the pose, the skin, the tiles and the blockers laid. */
+      preview: () => this.world.previewInfo(),
+      /** How many of the lit tiles can be seen, and the edge markers for the rest (null when Fold Mode is closed). */
+      edgeMarks: () => (this.mode === 'fold' ? { lit: this.lit.length, seen: this.edgeState.seen, marks: this.edgeState.marks } : null),
+      /** Make the option on show count as blocked by these pieces (the panel, the preview and E follow): to look at a red preview in a section the stage never blocks. */
+      blockPreview: (by: string[]) => {
+        const f = this.fold;
+        if (!f) return false;
+        f.options[f.index] = { ...f.options[f.index], blockedBy: by };
+        this.showFoldOption();
+        return true;
+      },
+      /** The option on show in Fold Mode: its index, and the options of the console with what blocks each. */
+      foldOptions: () => (this.fold ? { index: this.fold.index, options: this.fold.options.map((o) => ({ key: actionKey(o.action), blockedBy: o.blockedBy })) } : null),
       /** Which camera a group's fold gets: the 'diorama' (default) or the purpose-made 'view'. */
       foldCamera: (group: string, kind: 'diorama' | 'view') => (this.foldCameras[group] = kind),
       /** The establishing view is running. */
