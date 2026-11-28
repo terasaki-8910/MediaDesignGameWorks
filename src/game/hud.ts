@@ -1,5 +1,6 @@
 // DOM overlay: title screen, prompts, Fold Mode panel, hints, pause menu and the clear screen.
 // Structure and behaviour only: every colour, size and space comes from the tokens in styles.css.
+import type { Mark, Rect } from './edgeMarks.ts';
 import type { Quality, QualitySetting } from './quality.ts';
 
 export interface Settings { sensitivity: number; invertY: boolean; reduceMotion: boolean; quality: QualitySetting; telemetry: boolean; muted: boolean }
@@ -100,6 +101,9 @@ export class Hud {
   private promptHtml = '';
   private chainTimer = 0;
   private panelEl = h('div', 'panel');
+  private marksEl = h('div', 'edge-marks');
+  private marksKey = '';
+  private captionsKey = '';
   private hintEl = h('div', 'hint');
   private statusEl = h('div', 'status-bar');
   private controlsEl = h('div', 'layer modal');
@@ -119,7 +123,7 @@ export class Hud {
     this.toastEl.setAttribute('role', 'status');
     this.hintEl.setAttribute('role', 'status');
     // later siblings paint on top: the dialogs go over the title
-    root.append(this.toastEl, this.statusEl, this.promptEl, this.chainEl, this.panelEl, this.hintEl, this.flashEl, this.titleEl, this.controlsEl, this.pauseEl, this.clearEl);
+    root.append(this.toastEl, this.statusEl, this.promptEl, this.chainEl, this.panelEl, this.marksEl, this.hintEl, this.flashEl, this.titleEl, this.controlsEl, this.pauseEl, this.clearEl);
     // Capture phase on window: this runs before the game's own key handler, which swallows Tab and Space and would
     // otherwise see the Escape that closes a dialog.
     window.addEventListener('keydown', (e) => this.onKey(e), true);
@@ -345,6 +349,10 @@ export class Hud {
 
   fold(p: FoldPanel | null) {
     this.panelEl.classList.toggle('show', !!p);
+    if (!p) {
+      this.edgeMarks([]);
+      this.captions([]);
+    }
     if (!p) return;
     const status = p.rest
       ? `<div class="status ok">ここで離すと、そのまま戻ります</div>`
@@ -361,6 +369,55 @@ export class Hud {
           `<span class="count">${p.index + 1} / ${p.count}</span></div>`) +
       status +
       `<div class="help"><kbd>A</kbd><kbd>D</kbd> 選択　<kbd>E</kbd> 実行　<kbd>Esc</kbd> 戻る　<span>ドラッグで回す</span>　<span>空きをドラッグで見回す</span></div>`;
+  }
+
+  /** Where the HUD covers the scene while Fold Mode is open (CSS px): the panel, the status label, and the hint when it is showing. */
+  coverRects(): Rect[] {
+    const out: Rect[] = [];
+    const take = (el: HTMLElement, on: boolean) => {
+      if (!on) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push({ x0: r.left, y0: r.top, x1: r.right, y1: r.bottom });
+    };
+    take(this.panelEl, this.panelEl.classList.contains('show'));
+    take(this.statusEl, true);
+    take(this.hintEl, this.hintEl.classList.contains('show') && !this.hintEl.classList.contains('hold'));
+    return out;
+  }
+
+  /** The edge markers of Fold Mode's preview: an arrow and a count for the lit floor tiles that cannot be seen (edgeMarks.ts). `[]` takes them away. */
+  edgeMarks(marks: readonly Mark[]) {
+    const key = marks.map((m) => `${Math.round(m.x)},${Math.round(m.y)},${m.angle.toFixed(2)},${m.n}`).join('|');
+    if (key === this.marksKey) return;
+    this.marksKey = key;
+    this.marksEl.querySelectorAll('.edge-mark').forEach((el) => el.remove());
+    this.marksEl.append(...marks.map((m) => {
+      const el = h('div', 'edge-mark');
+      el.style.left = `${m.x}px`;
+      el.style.top = `${m.y}px`;
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', `${m.n} マスが画面の外か、パネルの陰にあります`);
+      const arrow = h('i', 'arrow');
+      arrow.style.transform = `rotate(${m.angle}rad)`;
+      const count = h('b', '', `+${m.n}`);
+      count.style.transform = `translate(calc(-50% + ${(-Math.cos(m.angle) * 34).toFixed(1)}px), calc(-50% + ${(-Math.sin(m.angle) * 26).toFixed(1)}px))`; // (on the side away from the arrow: inside the window)
+      el.append(arrow, count);
+      return el;
+    }));
+  }
+
+  /** The captions of Fold Mode's preview: 今の位置 at the outline and 実行後の位置 at the group where it will be (screen points in CSS px). `[]` takes them away. */
+  captions(list: readonly { x: number; y: number; kind: 'now' | 'then'; blocked?: boolean }[]) {
+    const key = list.map((c) => `${Math.round(c.x)},${Math.round(c.y)},${c.kind},${c.blocked ? 1 : 0}`).join('|');
+    if (key === this.captionsKey) return;
+    this.captionsKey = key;
+    this.marksEl.querySelectorAll('.pose-caption').forEach((el) => el.remove());
+    for (const c of list) {
+      const el = h('div', `pose-caption ${c.kind}${c.blocked ? ' blocked' : ''}`, c.kind === 'now' ? '今の位置' : '実行後の位置');
+      el.style.left = `${c.x}px`;
+      el.style.top = `${c.y}px`;
+      this.marksEl.append(el);
+    }
   }
 
   hint(text: string | null) {

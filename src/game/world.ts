@@ -15,11 +15,11 @@ import { buildModuleMesh, consoleMesh, faceArmsUV, handleMesh } from './kitMeshe
 import { LOOK } from './look.ts';
 import type { Materials } from './materials.ts';
 import { portalMaterial, prepareDisc } from './portal.ts';
-import { MURAL_FACES, TOWER_PUT_AWAY, cubeFaceRoles, cubePlacements, faceInlays, muralPlacements, toneByFacing, towerPlacements } from './setPieces.ts';
+import { PREVIEW, PreviewLook, edgeBars, ease, flashLevel, tileMarks } from './previewLook.ts';
+import type { LitTile } from './reach.ts';
+import { MURAL_FACES, TOWER_PUT_AWAY, cubePlacements, muralPlacements, toneByFacing, towerPlacements } from './setPieces.ts';
 import { muralLetters } from './textures.ts';
 import { Thread, threadMaterial } from './thread.ts';
-
-export interface EdgeMarker { pos: THREE.Vector3; side: Side; kind: 'open' | 'close' }
 
 /** A handle in the world: its node, the part that turns, the material of its glyph (lit by itself), and how lit it is (0 to 1). */
 interface HandleParts { node: THREE.Group; spin: THREE.Object3D; glyph: THREE.MeshBasicMaterial; level: number; pivot: Vec3; point: Vec3 }
@@ -54,14 +54,6 @@ const EXIT_PAD = [0.1, 0.24] as const;
 const EXIT_PAD_FLARE = 0.5;
 const EXIT_FLARE = 1.6;
 const EXIT_FLARE_SECONDS = 0.6;
-/** The lines the preview of a roll lays over the cube: the faces that will look up (the ones a path would be walked on) and the sides. */
-const PREVIEW_GLOW = { up: 1.5, side: 0.9 } as const;
-/** How far the preview's lines stand off the faces they lie on (the cube's own inlays are 2 cm proud), and how much wider the up face's are. */
-const PREVIEW_LIFT = 0.05;
-/** The lines of the face that will look up are this much wider than the cube's own (arms across, the hub all round). */
-const PREVIEW_UP_WIDEN = 1.8;
-/** While the preview shows the turned cube's lines, the cube's own are this much of their usual light. */
-const CUBE_LINES_DIMMED = 0.3;
 /** The camera's shake at a stop, in radians, for a group the size of the path cube; a bigger group shakes more, a smaller one less. */
 const SHAKE_BASE = 0.0075;
 const SHAKE_REFERENCE_RADIUS = 8.5;
@@ -117,6 +109,8 @@ interface Anim {
   /** The turn the animation ends on, and the one it starts from (0 for a fold; where the pointer let go for a settle). */
   angle: number;
   from: number;
+  /** A fold that starts from a previewed pose (World.preview) comes back to the pose it folds from over `dur` first: the pose it was in, and the time spent. */
+  lead: { from: THREE.Quaternion; t: number; dur: number } | null;
   /** A settle (a group let go of by the pointer: foldFeel.settleCurve, no pull-back) and the overshoot it is given, as a fraction of its way. */
   settle: boolean;
   over: number;
@@ -138,6 +132,40 @@ interface Anim {
 /** What a finished fold tells the game: how many paths it joined (foldFeel.jointsOf). */
 export interface FoldResult { joined: number }
 
+/** A coincident copy of a group's meshes, wearing the preview's skin; `pairs` match each node of the copy to the node it copies. */
+interface Skin { root: THREE.Group; meshes: THREE.Mesh[]; pairs: [THREE.Object3D, THREE.Object3D][] }
+
+/**
+ * Fold Mode's preview of one option of one group (World.preview): the group shows the pose the option would fold it to. `turn` is
+ * how far the pivot is turned now (radians about `axis`, from `rest`, the pose the puzzle has it in), eased from `from` to `to`
+ * as `k` goes 0..1. `exact` is the option's own pose (the group's matrix: the ease ends on it), null when going back.
+ */
+interface Preview {
+  group: Id;
+  pivot: THREE.Object3D;
+  axis: THREE.Vector3;
+  rest: THREE.Quaternion;
+  exact: THREE.Quaternion | null;
+  turn: number;
+  from: number;
+  to: number;
+  k: number;
+  /** A hand holds the group (the drag): it sets the pose, the preview only colours and marks. */
+  held: boolean;
+  /** Going away: the group goes back and the skin fades; the preview ends when both are done (and no hand holds it). */
+  closing: boolean;
+  show: number;
+  blocked: boolean;
+  /** Seconds since a blocked option came up (the blocker's two flashes). */
+  flashT: number;
+  skin: Skin;
+  /** What the option has added besides the skin (the rim, the outline, the tiles, the blocker): taken away and rebuilt with each option. */
+  parts: THREE.Object3D[];
+  /** The lit tiles and the blockers of the option, for the debug hook. */
+  litCount: number;
+  blockers: string[];
+}
+
 /** The mark of one section's exit: its kit meshes (own glass, so it can breathe), and its light state. */
 interface ExitMarker { section: Id; cell: string; at: THREE.Vector3; group: THREE.Group; glass: THREE.MeshStandardMaterial | null; pad: THREE.MeshBasicMaterial; flare: number }
 
@@ -149,17 +177,26 @@ export class World {
   private pivots = new Map<Id, THREE.Object3D>();
   private plates = new Map<Id, { holder: THREE.Object3D; cell: string; target: number }>();
   private rails = new THREE.Group();
-  private ghosts = new Map<Id, THREE.Object3D>();
   private overlay = new THREE.Group();
+  /** Fold Mode's preview: where its world-frame parts hang, its materials, the skins of the groups (made when first wanted) and the preview under way. */
+  private readonly previewRoot = new THREE.Group();
+  private readonly look = new PreviewLook();
+  private readonly skins = new Map<Id, Skin>();
+  private pv: Preview | null = null;
   private glows: { mesh: THREE.Mesh; life: number; max: number }[] = [];
   private pulses: { mesh: THREE.Mesh; t: number }[] = [];
   private anim: Anim | null = null;
   /** The group a pointer is turning, about which axis, and the pose it was in when it was taken hold of (see beginDrag). */
-  private drag: { group: Id; pivot: THREE.Object3D; base: THREE.Quaternion; axis: THREE.Vector3 } | null = null;
+  private drag: {
+    group: Id; pivot: THREE.Object3D; base: THREE.Quaternion; axis: THREE.Vector3;
+    /** The turn the hand has asked for, and (for a group taken hold of in its previewed pose) the turn it began from and the time spent coming to the hand. */
+    hand: number;
+    lead: { from: number; t: number } | null;
+  } | null = null;
   /** The hidden boxes of each moving group's modules: what a pointer takes hold of (the kit's pieces are merged meshes, far too many triangles to pick against). */
   private readonly groupColliders = new Map<Id, THREE.Object3D[]>();
   private readonly otherColliders = new Map<Id, THREE.Object3D[]>();
-  /** Fold Mode's handle (dragHandle.ts); hung on the root, not on a pivot, so the ghosts do not copy it. */
+  /** Fold Mode's handle (dragHandle.ts); hung on the root, not on a pivot, so the preview's skins do not copy it. */
   readonly handle: DragHandle;
   private readonly dust = new Dust();
   private readonly shake = new Shake();
@@ -168,16 +205,12 @@ export class World {
   private exitSection: Id | null = null;
   /** reduceMotion, as last told by `applyShake`. */
   private calm = false;
-  /** The path lines laid on the ghost of the cube while its Fold Mode option shows (hung in the ghost's cube node). */
-  private previewInlay: THREE.Group | null = null;
-  /** The path cube's own copy of the path glass (so its lines can be dimmed while the preview lays the lines of the turned cube over them). */
-  private cubeGlass: THREE.MeshStandardMaterial | null = null;
   private gateDisc: THREE.Object3D | null = null;
   private gateOpening = false;
   private highlighted: Id | null = null;
   private consoleParts = new Map<Id, ConsoleParts>();
   private guidance = { ids: new Set<Id>(), level: 0, hidden: false };
-  private warmProbe: THREE.Object3D | null = null;
+  private warmProbes: THREE.Object3D[] = [];
   private time = 0;
   private kit: Kit | null = null;
   private flushEdges = new Set<string>();
@@ -274,7 +307,7 @@ export class World {
       });
       this.root.add(node);
     }
-    this.root.add(this.rails, this.overlay, this.dust.group, this.handle.group, this.previewThread.mesh, this.handThread.mesh, this.handleLine.mesh);
+    this.root.add(this.rails, this.overlay, this.previewRoot, this.dust.group, this.handle.group, this.previewThread.mesh, this.handThread.mesh, this.handleLine.mesh);
     this.setState(this.state, false);
   }
 
@@ -284,6 +317,7 @@ export class World {
   }
 
   setState(s: PuzzleState, animatePlates = true) {
+    this.clearPreview(); // (the pose below is the puzzle's: nothing is previewed any more)
     this.state = s;
     for (const [id, p] of this.pivots) p.quaternion.copy(this.groupQuaternion(id, s));
     const wm = this.cs.walkMap(s);
@@ -350,6 +384,12 @@ export class World {
     this.joined = new Set(this.cs.walkMap(this.state).links.filter((l) => !moving.has(l.a) && !moving.has(l.b)).flatMap((l) => [l.a, l.b]));
     this.drag = null;
     const reduce = !!fx.reduceMotion;
+    // a group that Fold Mode's preview has moved goes back to the pose the puzzle has it in, quickly, and the fold plays from there
+    const here = this.pv?.group === a.group ? this.pv : null;
+    const previewed = !held ? here : null; // (a hand that holds the group has already taken it out of its previewed pose)
+    const comesFrom = previewed ? pivot.quaternion.clone() : null;
+    const restPose = previewed ? previewed.rest.clone() : null;
+    if (here) this.clearPreview();
     const { feel, radius } = feelOf(this.cs, this.state, a);
     const plain = ((g.durationMs ?? 2000) / 1000) * durationScale * (Math.abs(motion.quarters) === 2 ? 1.35 : 1);
     const angle = (motion.quarters * Math.PI) / 2;
@@ -358,10 +398,11 @@ export class World {
     this.anim = {
       group: a.group,
       pivot,
-      qStart: held ? held.base : pivot.quaternion.clone(),
+      qStart: held ? held.base : (restPose ?? pivot.quaternion.clone()),
       axis: AXIS[motion.axis],
       angle,
       from,
+      lead: comesFrom ? { from: comesFrom, t: 0, dur: reduce ? 0 : PREVIEW.lead } : null,
       settle: !!held,
       over: held ? Math.min(0.3, (feel.over * Math.abs(angle)) / Math.max(left, 1e-6)) : 0,
       kick: reduce ? 0 : SHAKE_BASE * Math.min(1.4, Math.max(0.7, radius / SHAKE_REFERENCE_RADIUS)),
@@ -392,7 +433,12 @@ export class World {
     for (const c of this.crowns) if (c.group === group) c.node.visible = false;
     for (const c of this.sills) if (c.group === group) c.node.visible = false;
     for (const pl of this.plates.values()) pl.target = 0;
-    this.drag = { group, pivot: this.pivots.get(group)!, base: this.groupQuaternion(group, this.state), axis: AXIS[axis] };
+    const base = this.groupQuaternion(group, this.state);
+    const previewed = this.pv?.group === group ? this.pv : null;
+    // (a group taken hold of in its previewed pose comes to the hand over `take` seconds, not at a jump)
+    const lead = previewed && !this.calm ? { from: this.turnOf(previewed), t: 0 } : null;
+    if (previewed) previewed.held = true;
+    this.drag = { group, pivot: this.pivots.get(group)!, base, axis: AXIS[axis], hand: 0, lead };
   }
 
   get dragging(): boolean {
@@ -425,7 +471,13 @@ export class World {
   setDragAngle(angle: number) {
     const d = this.drag;
     if (!d || this.anim) return;
-    d.pivot.quaternion.copy(d.base).premultiply(new THREE.Quaternion().setFromAxisAngle(d.axis, angle));
+    d.hand = angle;
+    this.poseDrag(d);
+  }
+
+  private poseDrag(d: NonNullable<World['drag']>) {
+    const turn = d.lead ? d.lead.from + (d.hand - d.lead.from) * ease(d.lead.t / PREVIEW.take) : d.hand;
+    d.pivot.quaternion.copy(d.base).premultiply(new THREE.Quaternion().setFromAxisAngle(d.axis, turn));
   }
 
   /**
@@ -446,6 +498,7 @@ export class World {
       axis: d.axis,
       angle: 0,
       from,
+      lead: null,
       settle: true,
       over: 0,
       kick: opts.refused && !reduce ? SHAKE_BASE : 0,
@@ -524,6 +577,10 @@ export class World {
       const way = a.settle ? settleCurve(k, a.over, a.reduce) : foldCurve(k, a.feel, a.reduce);
       const q = new THREE.Quaternion().setFromAxisAngle(a.axis, a.from + (a.angle - a.from) * way);
       a.pivot.quaternion.copy(a.qStart).premultiply(q);
+      if (a.lead && a.lead.t < a.lead.dur) {
+        a.lead.t += dt;
+        a.pivot.quaternion.slerpQuaternions(a.lead.from, a.pivot.quaternion, ease(a.lead.t / a.lead.dur));
+      }
       if (!a.stopped && k >= (a.reduce ? 0.92 : STOP_AT)) this.stop(a);
       if (k >= 1) {
         this.anim = null;
@@ -532,7 +589,13 @@ export class World {
         this.flashNewEdges(before, this.cs.walkMap(a.target));
         a.onDone({ joined: a.joints.joined });
       }
+    } else if (this.drag?.lead) {
+      const d = this.drag;
+      d.lead!.t += dt;
+      this.poseDrag(d);
+      if (d.lead!.t >= PREVIEW.take) d.lead = null;
     }
+    this.tickPreview(dt);
     for (const pl of this.plates.values()) {
       const z = pl.holder.scale.z;
       const nz = z + (pl.target - z) * Math.min(1, dt * 6);
@@ -697,7 +760,7 @@ export class World {
       if (m.type === 'cube3') {
         // its stone and paving are its own: toned by which way each face looks, whichever face is up
         const cube = kit.build(cubePlacements(m), { own: ['M_stone', 'M_paving', 'M_path_glass'] });
-        this.cubeGlass = this.lightGlass(cube, PATH_GLOW);
+        this.lightGlass(cube, PATH_GLOW);
         for (const name of ['M_stone', 'M_paving']) {
           const mesh = cube.getObjectByName(`kit:${name}`) as THREE.Mesh | undefined;
           if (!mesh) continue;
@@ -808,6 +871,7 @@ export class World {
 
   /** The kit could not be loaded: show the plain collider slabs and the plain stand-ins so the game can still be played. */
   showColliders() {
+    this.dropSkins(); // (they were made of what was there before)
     for (const c of this.colliders) c.visible = true;
     for (const f of this.fallbacks) f();
     this.fallbacks = [];
@@ -833,37 +897,39 @@ export class World {
   }
 
   /**
-   * Compile every material once (including the Fold Mode ghosts) so the first fold does not stutter; resolves when they are
+   * Compile every material once (including Fold Mode's preview) so the first Fold Mode does not stutter; resolves when they are
    * ready. `compile` is the engine's (it compiles for the pass that draws, `Engine.precompile`). Nothing of this is drawn: the
-   * ghosts stay hidden and the probe too, compiling needs the objects but not their being seen.
+   * skins stay hidden and the probes too, compiling needs the objects but not their being seen.
    */
   warmUp(compile: (scene: THREE.Object3D) => Promise<unknown>, scene: THREE.Scene): Promise<void> {
-    for (const g of this.cs.stage.groups) {
-      const ghost = this.ghostFor(g.id);
-      ghost.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).material = this.M.ghost;
-      });
-      if (!this.previewInlay) this.layPreviewInlay(ghost, g.id, this.cs.groupMatrix(g, g.initial)); // (the path cube's lines: their shader too)
+    for (const g of this.cs.stage.groups) this.skinFor(g.id);
+    // (the marks' shaders: one small object for each material the skins do not use)
+    const zero = new THREE.Vector3();
+    const bars = () => edgeBars([{ min: [0, 0, 0], max: [1, 1, 1] }], { width: 0.1, grow: 0, origin: zero })!;
+    const marks = tileMarks([{ x: 0, y: 0, z: 0 }], zero)!;
+    const look = this.look;
+    for (const [geometry, material] of [[bars(), look.rimOk], [bars(), look.outline], [bars(), look.outlineCore], [marks, look.tiles], [bars(), look.blockFill], [bars(), look.blockEdge]] as const) {
+      const probe = new THREE.Mesh(geometry, material);
+      probe.visible = false;
+      this.previewRoot.add(probe);
+      this.warmProbes.push(probe);
     }
-    const probe = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.M.blockedFlash);
-    probe.visible = false;
-    this.overlay.add(probe);
-    this.warmProbe = probe;
     return compile(scene)
       .catch(() => {})
       .then(() => this.endWarmUp());
   }
 
-  /** Hide the warm-up ghosts and drop the probe; safe to call again (compileAsync settles on its own schedule). */
+  /** Drop the warm-up probes; safe to call again (compileAsync settles on its own schedule). */
   private endWarmUp() {
-    this.clearPreviewInlay();
-    for (const g of this.ghosts.values()) g.visible = false;
-    if (this.warmProbe) this.dropOverlay(this.warmProbe);
-    this.warmProbe = null;
+    for (const p of this.warmProbes) {
+      this.previewRoot.remove(p);
+      (p as THREE.Mesh).geometry.dispose();
+    }
+    this.warmProbes = [];
   }
 
   /**
-   * Review shots: a clean scene at time zero in `state`, whatever happened before. Nothing is folding, no flash, ghost
+   * Review shots: a clean scene at time zero in `state`, whatever happened before. Nothing is folding, no flash, no preview
    * or warm-up leftover is shown, and the animations that run on time start from the same phase.
    */
   resetForShot(state: PuzzleState) {
@@ -871,7 +937,7 @@ export class World {
     this.drag = null;
     this.handle.show(false);
     this.endWarmUp();
-    this.preview(null, [], []);
+    this.clearPreview(); // (setState below puts the group in the pose of `state`)
     this.dust.clear();
     this.shake.clear();
     for (const e of this.exits) e.flare = 0;
@@ -978,93 +1044,268 @@ export class World {
     this.pulses.push({ mesh: m, t: 0 });
   }
 
-  /** Ghost of a group at the action's target state, plus edge markers and blocking highlights. */
-  preview(a: Action | null, blockedBy: string[], markers: EdgeMarker[]) {
-    for (const g of this.ghosts.values()) g.visible = false;
-    this.clearOverlayKind('preview');
-    this.clearPreviewInlay(); // (before the ghost's materials are set: its lines keep their own)
-    if (!a) return;
-    const ghost = this.ghostFor(a.group);
-    ghost.visible = true;
+  // ---- Fold Mode's preview: the real group moves to the pose of the option shown (previewLook.ts has how it looks) ----
+
+  /**
+   * Fold Mode's preview of option `a`: the group it moves is brought to the pose the fold would leave it in (eased over
+   * PREVIEW.ease; nothing of the puzzle changes: not the state, nor the walk map, nor the colliders the player meets). It wears a
+   * cyan skin and rim when the fold can be done, and a red hatched one when something is in the way (`blockedBy`: those pieces
+   * flash red twice and stay red); a faint outline stays where the group stands now; the floor tiles the fold opens (`lit`) carry
+   * a square. `lines` widens the lines (previewLook.lineScale). `null` takes it all back: the group goes home and the marks fade. While a hand holds the group (beginDrag) the
+   * hand sets the pose and this changes only the colours and the marks.
+   */
+  preview(a: Action | null, blockedBy: readonly string[], lit: readonly LitTile[] = [], lines = 1) {
+    const was = this.pv;
+    if (was) this.letGo(was);
+    if (!a) {
+      if (was && !was.closing) {
+        was.closing = true;
+        if (!was.held) this.easeTo(was, 0, null);
+      }
+      return;
+    }
+    const motion = this.cs.motionOf(this.state, a);
+    const axis = AXIS[motion.axis];
+    let pv = was;
+    if (pv && (pv.group !== a.group || (pv.closing && !pv.axis.equals(axis)))) {
+      this.dropPreview(); // (another group, or another axis while the last was still on its way home: that one is put back at once)
+      pv = null;
+    }
+    pv ??= this.pv = this.openPreview(a.group, axis);
+    pv.closing = false;
+    pv.blocked = blockedBy.length > 0;
+    pv.flashT = 0;
     const target = this.cs.apply(this.state, a);
-    ghost.quaternion.copy(this.groupQuaternion(a.group, target));
-    const blocked = blockedBy.length > 0;
-    ghost.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).material = blocked ? this.M.ghostBlocked : this.M.ghost;
-    });
-    if (!blocked) this.layPreviewInlay(ghost, a.group, this.cs.groupMatrix(this.cs.groups.get(a.group)!, target[a.group]));
-    for (const b of this.cs.worldBoxes(this.state)) {
-      if (!blockedBy.includes(b.module)) continue;
-      const size = new THREE.Vector3(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
-      if (size.y > 6) size.y = 6; // tall columns: highlight only the top part
-      const m = new THREE.Mesh(new THREE.BoxGeometry(size.x + 0.3, size.y + 0.3, size.z + 0.3), this.M.blockedFlash);
-      m.position.set((b.min[0] + b.max[0]) / 2, b.max[1] - size.y / 2, (b.min[2] + b.max[2]) / 2);
-      m.userData.kind = 'preview';
-      this.overlay.add(m);
+    const exact = this.groupQuaternion(a.group, target);
+    this.fadeSkin(a.group, target);
+    for (const m of pv.skin.meshes) m.material = pv.blocked ? this.look.skinBlocked : this.look.skinOk;
+    this.layParts(pv, blockedBy, lit, exact, lines);
+    const turn = (motion.quarters * Math.PI) / 2;
+    if (pv.held) {
+      pv.to = turn;
+      pv.exact = exact;
+    } else this.easeTo(pv, turn, exact);
+  }
+
+  /** The skin is whole near the top of a shaft (the tower's, going down into the haze) and fades out far below it. */
+  private fadeSkin(group: Id, target: PuzzleState) {
+    let top: number | null = null;
+    for (const s of [this.state, target])
+      for (const b of this.cs.worldBoxes(s))
+        if (this.moduleById.get(b.module)?.group === group && b.max[1] - b.min[1] > PREVIEW.shaft.above) top = Math.max(top ?? -Infinity, b.max[1]);
+    this.look.fadeBelow(top);
+  }
+
+  /** reduceMotion, told before a preview begins (it is also told every step by `applyShake`, after the keys have been read): the group snaps to its pose and the marks stand steady. */
+  setReduceMotion(on: boolean) {
+    this.calm = on;
+  }
+
+  /** What the preview shows now, for the debug hook: the pose, the skin, and what has been laid. */
+  previewInfo() {
+    const pv = this.pv;
+    if (!pv) return null;
+    const q = pv.pivot.quaternion;
+    const deg = (r: number) => (r * 180) / Math.PI;
+    let squares = 0;
+    for (const o of pv.parts) {
+      const mesh = o as THREE.Mesh;
+      if (mesh.name === 'preview-tiles') squares += Number(mesh.userData.tiles ?? 0);
     }
-    for (const mk of markers) {
-      const mat = (mk.kind === 'open' ? this.M.glowSoft : this.M.ghostBlocked).clone();
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2.2), mat);
-      plane.position.copy(mk.pos).add(new THREE.Vector3(0, 1.1, 0));
-      plane.rotation.y = mk.side === 'N' || mk.side === 'S' ? 0 : Math.PI / 2;
-      plane.userData.kind = 'preview';
-      plane.userData.ownMaterial = true;
-      (plane.material as THREE.Material).side = THREE.DoubleSide;
-      this.overlay.add(plane);
+    return {
+      group: pv.group, blocked: pv.blocked, closing: pv.closing, held: pv.held,
+      turn: deg(pv.turn), target: deg(pv.to), k: pv.k, show: pv.show, flash: flashLevel(pv.flashT),
+      quaternion: [q.x, q.y, q.z, q.w], exact: pv.exact ? [pv.exact.x, pv.exact.y, pv.exact.z, pv.exact.w] : null, rest: [pv.rest.x, pv.rest.y, pv.rest.z, pv.rest.w],
+      lit: pv.litCount, squares, blockers: pv.blockers,
+      skin: pv.skin.root.visible && pv.skin.meshes[0]?.material === this.look.skinBlocked ? 'blocked' : pv.skin.root.visible ? 'ok' : 'none',
+      parts: pv.parts.map((o) => o.name).filter((n) => n),
+    };
+  }
+
+  /** The group is lifted off the world: what turns with it but hangs in the world's frame or on its own (parapets, plates, crowns, sills) is put away, as at the start of a fold. */
+  private putAway(group: Id) {
+    const moving = new Set(this.cs.modules.filter((m) => m.group === group).map((m) => m.id));
+    this.buildRails(this.cs.walkMap(this.state), moving);
+    for (const c of this.crowns) if (c.group === group) c.node.visible = false;
+    for (const c of this.sills) if (c.group === group) c.node.visible = false;
+    for (const pl of this.plates.values()) pl.target = 0;
+  }
+
+  private openPreview(group: Id, axis: THREE.Vector3): Preview {
+    const pivot = this.pivots.get(group)!;
+    this.putAway(group);
+    const skin = this.skinFor(group);
+    for (const [from, to] of skin.pairs) to.visible = from.visible; // (the crowns and sills are away now: the skin has none either)
+    skin.root.visible = true;
+    return {
+      group, pivot, axis, rest: this.groupQuaternion(group, this.state), exact: null, turn: 0, from: 0, to: 0, k: 1, held: this.drag?.group === group, closing: false,
+      show: 0, blocked: false, flashT: 0, skin, parts: [], litCount: 0, blockers: [],
+    };
+  }
+
+  /** The turn of the pivot now: radians about the preview's axis from the pose the puzzle has it in, within (-pi, pi]. */
+  private turnOf(pv: Preview): number {
+    const rel = pv.pivot.quaternion.clone().multiply(pv.rest.clone().invert());
+    const t = 2 * Math.atan2(pv.axis.x * rel.x + pv.axis.y * rel.y + pv.axis.z * rel.z, rel.w);
+    return t > Math.PI ? t - 2 * Math.PI : t <= -Math.PI ? t + 2 * Math.PI : t;
+  }
+
+  /** From where the pivot is to `turn` (and, at the end, to the exact pose `exact`; null: the pose the puzzle has), over PREVIEW.ease. */
+  private easeTo(pv: Preview, turn: number, exact: THREE.Quaternion | null) {
+    pv.from = pv.turn = this.turnOf(pv);
+    pv.to = turn;
+    pv.exact = exact;
+    pv.k = this.calm ? 1 : 0;
+    this.poseEase(pv);
+  }
+
+  private poseEase(pv: Preview) {
+    if (pv.k >= 1) {
+      pv.turn = pv.to;
+      pv.pivot.quaternion.copy(pv.exact ?? pv.rest);
+      return;
     }
+    pv.turn = pv.from + (pv.to - pv.from) * ease(pv.k);
+    pv.pivot.quaternion.copy(pv.rest).premultiply(new THREE.Quaternion().setFromAxisAngle(pv.axis, pv.turn));
+  }
+
+  /** The hand that held the group has let go (the fold went on from it, or it settled back, or the drag was dropped): the preview's ease takes over from the pose it is in. */
+  private letGo(pv: Preview) {
+    if (!pv.held || this.drag) return;
+    pv.held = false;
+    this.easeTo(pv, pv.closing ? 0 : pv.to, pv.closing ? null : pv.exact);
+  }
+
+  private tickPreview(dt: number) {
+    const pv = this.pv;
+    if (!pv) return;
+    this.letGo(pv);
+    pv.flashT += dt;
+    const calm = this.calm;
+    if (!pv.held && pv.k < 1) {
+      pv.k = calm ? 1 : Math.min(1, pv.k + dt / PREVIEW.ease);
+      this.poseEase(pv);
+    }
+    const goal = pv.closing ? 0 : 1;
+    pv.show = calm ? goal : pv.show + Math.sign(goal - pv.show) * Math.min(Math.abs(goal - pv.show), dt / PREVIEW.fade);
+    if (pv.closing && !pv.held && pv.k >= 1 && pv.show <= 0) return this.dropPreview();
+    this.look.set(ease(pv.show), this.time, flashLevel(pv.flashT), calm);
+  }
+
+  /** The preview ends with the group at home: its marks are gone, and what was put away is back. */
+  private dropPreview() {
+    if (!this.pv) return;
+    this.clearPreview();
+    if (!this.drag && !this.anim) this.setState(this.state);
+  }
+
+  /** Take the preview's marks and skin away without touching the pose or what was put away (the caller does that: a fold, a drag, a new state). */
+  private clearPreview() {
+    const pv = this.pv;
+    if (!pv) return;
+    this.pv = null;
+    this.takeParts(pv);
+    pv.skin.root.visible = false;
+  }
+
+  private takeParts(pv: Preview) {
+    for (const o of pv.parts) {
+      o.parent?.remove(o);
+      o.traverse((x) => (x as THREE.Mesh).geometry?.dispose());
+    }
+    pv.parts = [];
   }
 
   /**
-   * The path lines of the cube, on its ghost: the cube turns about its own middle, so its ghost lies exactly on the cube and
-   * shows nothing the cube does not. What the player cannot see is which paths will look up, and which sideways, once it has
-   * turned by `R`: the lines of those faces are laid on the ghost (not the face that will look down), in the cyan of the cube's
-   * own inlays and brighter on the face that will look up, standing a few centimetres off the cube's. Not when the option is
-   * blocked. They hang in the ghost's cube node, so they turn with it.
+   * What the option adds to the group: the rim on its solids (in its frame, so it turns with it), the outline where it stands now,
+   * the squares on the tiles it opens (the group's own tiles in its frame, in the pose they will have), and the blocker's red.
    */
-  private layPreviewInlay(ghost: THREE.Object3D, group: Id, R: Mat3) {
-    const kit = this.kit;
-    const cube = this.cs.modules.find((m) => m.type === 'cube3' && m.group === group);
-    const node = cube && ghost.getObjectByName(cube.id);
-    if (!kit || !cube || cube.type !== 'cube3' || !node) return;
-    const roles = cubeFaceRoles(R);
-    const holder = new THREE.Group();
-    holder.name = 'preview-inlay';
-    for (const role of ['up', 'side'] as const) {
-      const faces = (Object.keys(roles) as CubeFace[]).filter((f) => roles[f] === role);
-      if (!faces.length) continue;
-      const widen = role === 'up' ? PREVIEW_UP_WIDEN : 1; // (the face that will be walked on: bolder lines)
-      const placed = faces.flatMap((f) => faceInlays(cube, f, PREVIEW_LIFT)).map((p) => ({
-        ...p, matrix: p.matrix.clone().multiply(new THREE.Matrix4().makeScale(widen, 1, p.piece === 'cube_inlay_hub' ? widen : 1)),
-      }));
-      const lines = kit.build(placed, { own: ['M_path_glass', 'M_bronze_trim'] });
-      this.lightGlass(lines, PREVIEW_GLOW[role]);
-      lines.traverse((o) => {
-        o.castShadow = false;
-        o.receiveShadow = false;
-      });
-      holder.add(lines);
+  private layParts(pv: Preview, blockedBy: readonly string[], lit: readonly LitTile[], exact: THREE.Quaternion, k: number) {
+    this.takeParts(pv);
+    const look = this.look;
+    const zero = new THREE.Vector3();
+    const origin = pv.pivot.position;
+    const ids = new Set(this.cs.modules.filter((m) => m.group === pv.group).map((m) => m.id));
+    const boxes = this.cs.worldBoxes(this.state);
+    const mine = boxes.filter((b) => ids.has(b.module));
+    const put = (parent: THREE.Object3D, name: string, geometry: THREE.BufferGeometry | null, material: THREE.Material, order: number, tiles = 0) => {
+      if (!geometry) return;
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = name;
+      mesh.userData.tiles = tiles;
+      mesh.renderOrder = order;
+      mesh.castShadow = mesh.receiveShadow = false;
+      mesh.raycast = () => {};
+      parent.add(mesh);
+      pv.parts.push(mesh);
+    };
+    const frame = (q: THREE.Quaternion) => {
+      const holder = new THREE.Group(); // (a frame that is where the world is at the pose `q`, whatever the pivot's pose)
+      holder.quaternion.copy(q).invert();
+      pv.pivot.add(holder);
+      pv.parts.push(holder);
+      return holder;
+    };
+    const rim = PREVIEW.rim;
+    put(frame(pv.rest), 'preview-rim', edgeBars(mine, { width: rim.width * k, grow: rim.grow, origin, shaft: PREVIEW.shaft }), pv.blocked ? look.rimBlocked : look.rimOk, 4);
+    const out = PREVIEW.outline;
+    put(this.previewRoot, 'preview-outline', edgeBars(mine, { width: out.width * k, grow: out.grow, origin: zero }), look.outline, 2);
+    put(this.previewRoot, 'preview-outline', edgeBars(mine, { width: out.core * k, grow: out.grow, origin: zero }), look.outlineCore, 3);
+    const own = lit.filter((t) => this.moduleById.get(t.module)?.group === pv.group);
+    const fixed = lit.filter((t) => this.moduleById.get(t.module)?.group !== pv.group);
+    put(frame(exact), 'preview-tiles', tileMarks(own, origin, k), look.tiles, 5, own.length);
+    put(this.previewRoot, 'preview-tiles', tileMarks(fixed, zero, k), look.tiles, 5, fixed.length);
+    const b = PREVIEW.blocker;
+    const named = [...boxes, ...this.cs.anchorBoxes()].filter((x) => blockedBy.includes(x.module));
+    for (const x of named) {
+      const min = [...x.min] as [number, number, number];
+      if (x.max[1] - min[1] > b.tall) min[1] = x.max[1] - b.tall; // (a shaft: only its top)
+      const size = new THREE.Vector3(x.max[0] - min[0], x.max[1] - min[1], x.max[2] - min[2]).addScalar(b.grow * 2);
+      const fill = new THREE.BoxGeometry(size.x, size.y, size.z);
+      fill.translate((min[0] + x.max[0]) / 2, (min[1] + x.max[1]) / 2, (min[2] + x.max[2]) / 2);
+      put(this.previewRoot, 'preview-blocker', fill, look.blockFill, 3);
+      put(this.previewRoot, 'preview-blocker', edgeBars([{ min, max: x.max }], { width: b.edgeWidth * k, grow: b.grow, origin: zero }), look.blockEdge, 4);
     }
-    node.add(holder);
-    this.previewInlay = holder;
-    if (this.cubeGlass) this.cubeGlass.emissiveIntensity = PATH_GLOW * CUBE_LINES_DIMMED;
+    pv.litCount = lit.length;
+    pv.blockers = [...blockedBy];
   }
 
-  private clearPreviewInlay() {
-    const holder = this.previewInlay;
-    if (!holder) return;
-    holder.parent?.remove(holder);
-    holder.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.geometry.dispose(); // (the kit's geometry was merged into a new one; the materials are copies)
-      (mesh.material as THREE.Material).dispose();
-    });
-    this.previewInlay = null;
-    if (this.cubeGlass) this.cubeGlass.emissiveIntensity = PATH_GLOW;
+  /** A coincident copy of a group's meshes under its pivot, ready to take the skin's material (made when first wanted: after the kit is in). */
+  private skinFor(group: Id): Skin {
+    const hit = this.skins.get(group);
+    if (hit) return hit;
+    const pivot = this.pivots.get(group)!;
+    const root = new THREE.Group();
+    root.name = `preview-skin:${group}`;
+    root.visible = false;
+    const skin: Skin = { root, meshes: [], pairs: [] };
+    const walk = (from: THREE.Object3D, to: THREE.Object3D) => {
+      skin.pairs.push([from, to]);
+      to.castShadow = to.receiveShadow = false;
+      const mesh = to as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.material = this.look.skinOk;
+        mesh.renderOrder = 1;
+        mesh.raycast = () => {};
+        skin.meshes.push(mesh);
+      }
+      from.children.forEach((c, i) => walk(c, to.children[i]));
+    };
+    for (const child of pivot.children) {
+      const copy = child.clone(true);
+      walk(child, copy);
+      root.add(copy);
+    }
+    pivot.add(root);
+    this.skins.set(group, skin);
+    return skin;
   }
 
-  private clearOverlayKind(kind: string) {
-    for (const o of [...this.overlay.children]) if (o.userData.kind === kind) this.dropOverlay(o);
+  /** The skins were made of the meshes there were (the kit's, or the plain colliders): when those change they are made again. */
+  private dropSkins() {
+    this.clearPreview();
+    for (const s of this.skins.values()) s.root.parent?.remove(s.root);
+    this.skins.clear();
   }
 
   /** Remove an overlay mesh and free its geometry (and its material, when nothing else shares it). */
@@ -1073,26 +1314,6 @@ export class World {
     const m = o as THREE.Mesh;
     m.geometry?.dispose();
     if (o.userData.ownMaterial) (m.material as THREE.Material).dispose();
-  }
-
-  private ghostFor(groupId: Id): THREE.Object3D {
-    const hit = this.ghosts.get(groupId);
-    if (hit) return hit;
-    const src = this.pivots.get(groupId)!;
-    const ghost = new THREE.Group();
-    ghost.position.copy(src.position);
-    for (const child of src.children) {
-      const c = child.clone(true);
-      c.traverse((o) => {
-        o.castShadow = false;
-        o.receiveShadow = false;
-      });
-      ghost.add(c);
-    }
-    ghost.visible = false;
-    this.ghosts.set(groupId, ghost);
-    this.root.add(ghost);
-    return ghost;
   }
 
   /** Brief glow on edges that just opened, so the new connection is obvious. */

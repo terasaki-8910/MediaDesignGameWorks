@@ -33,7 +33,8 @@ const view = () => F(() => window.__fold.foldView());
 const mode = () => F(() => window.__fold.mode());
 const state = () => F(() => ({ ...window.__fold.game.state }));
 const panel = () => F(() => document.querySelector('.panel.show')?.textContent ?? '');
-const ghostShown = (group) => F((g) => !!window.__fold.game.world.ghosts.get(g)?.visible, group);
+/** Fold Mode's preview is on the group (its colours, tiles and the option's pose), and not on its way out. */
+const previewShown = (group) => F((g) => { const p = window.__fold.preview(); return !!p && p.group === g && !p.closing; }, group);
 const stopAt = (v, deg) => v.angles.findIndex((a) => Math.abs(a - deg) < 1e-6);
 const rounded = (xs) => xs.map((x) => Math.round(x));
 const near = (a, b, eps, what) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a.toFixed(2)} is not within ${eps} of ${b}`);
@@ -82,6 +83,11 @@ const dragTo = async (kind, deg) => {
   for (let i = 1; i <= n; i++) await moveTo(kind, (deg * i) / n);
 };
 const turn = async () => (await view()).turn;
+/** The group has turned to `deg` (within `eps`). A group taken hold of in its previewed pose comes to the hand over a tenth of a second, so this waits for it. */
+const turnNear = async (deg, eps, what) => {
+  await until(async () => Math.abs((await view()).turn - deg) <= eps, `${what}: the turn comes to ${deg}`, 6000).catch(() => {});
+  near((await view()).turn, deg, eps, what);
+};
 /** The fold is over, or the group is back: nothing is animating and no pointer holds the group. */
 const settled = () => page.waitForFunction(() => { const v = window.__fold.foldView(); return !v || (!v.animating && v.drag === null); }, null, { timeout: 120000, polling: 50 });
 /** Wait (polling, not sleeping) until `pred` holds. */
@@ -145,13 +151,13 @@ assert.equal(v.drag, null);
 assert.equal(v.turn, 0);
 assert.equal(await F(() => window.__fold.game.world.dragging), false, 'nothing was put away for a tap');
 
-// a short drag: held near the start it is "no move": no ghost, the panel says so, and letting go brings it back
+// a short drag: held near the start it is "no move": no preview colours, the panel says so, and letting go brings it back
 await dragTo('handle', -20);
 v = await view();
 assert.ok(v.drag.live && v.drag.near === -1, 'held near the start');
-near(v.turn, -20, 0.5, 'the group follows the pointer');
+await turnNear(-20, 0.5, 'the group follows the pointer');
 assert.ok(/動かさない/.test(await panel()), 'the panel says nothing moves');
-assert.equal(await ghostShown('g_b1'), false, 'and no ghost is shown');
+assert.equal(await previewShown('g_b1'), false, 'and the preview colours are away');
 assert.equal(await F(() => window.__fold.foldView().cursor), 'grabbing');
 await page.mouse.up();
 await settled();
@@ -165,14 +171,14 @@ assert.equal(await queued('action'), 0, 'and nothing is logged');
 // half way to the stop: the preview follows
 await dragTo('handle', -50);
 v = await view();
-near(v.turn, -50, 0.5, 'the group is turned as far as the pointer has taken it');
+await turnNear(-50, 0.5, 'the group is turned as far as the pointer has taken it');
 assert.equal(v.drag.near, 0, 'the nearest stop is the quarter turn');
 assert.ok(/東西に向ける/.test(await panel()) && !/動かさない/.test(await panel()), 'the panel names it');
-assert.equal(await ghostShown('g_b1'), true, 'and the ghost shows where it would end');
+assert.equal(await previewShown('g_b1'), true, 'and the preview shows the colours of where it would end');
 await take('c1-drag-half');
 // past the stop the group is held there
 await moveTo('handle', -120);
-near((await view()).turn, -90, 0.5, 'held at the stop');
+await turnNear(-90, 0.5, 'held at the stop');
 await moveTo('handle', -90);
 await page.mouse.up();
 await page.waitForFunction(() => window.__fold.mode() === 'play', null, { timeout: 120000, polling: 100 });
@@ -199,7 +205,7 @@ await page.waitForFunction(() => window.__fold.foldView().cursor === 'grab', nul
 await dragTo('body', -80);
 v = await view();
 assert.equal(v.drag.kind, 'body');
-near(v.turn, -80, 3, 'the bridge follows the pointer that has hold of it');
+await turnNear(-80, 3, 'the bridge follows the pointer that has hold of it');
 assert.equal(v.drag.near, 0);
 await take('c1-body-drag');
 await page.mouse.up();
@@ -248,7 +254,7 @@ const quarter = await F(() => {
 const wanted = quarter[stopAt(v, 90)];
 await dragTo('handle', 96);
 v = await view();
-near(v.turn, 96, 0.8, 'turned past the stop by the hand');
+await turnNear(96, 0.8, 'turned past the stop by the hand');
 assert.ok(Math.abs(v.angles[v.drag.near] - 90) < 1e-6);
 await take('c_roll-drag-half');
 await moveTo('handle', 90);
@@ -298,7 +304,7 @@ assert.ok(Math.abs(limit) < Math.abs(target), 'the turn towards a blocked stop e
 await dragTo('handle', target * 0.9);
 v = await view();
 assert.equal(v.drag.near, bad, 'the nearest stop is the blocked one');
-near(v.turn, Math.sign(target) * Math.min(Math.abs(target) * 0.9, Math.abs(limit)), 0.6, 'the group is held where it would meet the thing in the way, not carried through it');
+await turnNear(Math.sign(target) * Math.min(Math.abs(target) * 0.9, Math.abs(limit)), 0.6, 'the group is held where it would meet the thing in the way, not carried through it');
 near(v.drag.angle, target * 0.9, 0.6, 'while the hand has gone on');
 assert.ok(/干渉しています/.test(await panel()), 'and the panel says what is in the way, as it does for the key');
 await take('blocked-drag');
