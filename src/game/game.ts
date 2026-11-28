@@ -1,17 +1,19 @@
 // Game loop and state machine: title -> play <-> fold mode -> fold animation -> ... -> finale -> clear.
 import * as THREE from 'three';
-import { CompiledStage, actionKey, step, walkPath, type MotionOutcome, type WalkMap } from '../core/compile.ts';
-import { DIRS, SIDES, cellFloor, cellKey, type Side, type Vec3 } from '../core/math.ts';
+import { CompiledStage, actionKey, walkPath, type MotionOutcome, type WalkMap } from '../core/compile.ts';
+import { cellFloor, cellKey, type Vec3 } from '../core/math.ts';
 import { resolveSlots } from '../core/slots.ts';
 import { nextMove, remainingActions, solveSection, type PlanMove } from '../core/solver.ts';
 import type { Tunables } from '../core/tunables.ts';
-import type { Action, PuzzleSection, PuzzleState, StageFile, StepAction } from '../core/types.ts';
+import type { Action, PuzzleSection, PuzzleState, StageFile, StepAction, WaitAction } from '../core/types.ts';
 import { Sound } from './audio.ts';
+import { bestKey, fmtTime, recordBest } from './bestTimes.ts';
 import { createBackground, setupEnvironment } from './backdrop.ts';
 import { pierKeepOut } from './foldcity/keepout.ts';
 import { pierFeet, planSlabs } from './kitLayout.ts';
 import type { Background } from './foldcity/foldcity.ts';
 import { CameraRig } from './camera.ts';
+import { Clockwork, clockSpec, respawnCell, returnFade, returnTimes, standingPlace, type ReturnTimes } from './clockwork.ts';
 import { DemoDirector, type DemoOptions } from './demo.ts';
 import { sectionDiorama, type DioramaView } from './diorama.ts';
 import {
@@ -35,7 +37,10 @@ import { Flight, SWING, swingSeconds } from './swing.ts';
 import { Telemetry, clientInfo, defaultConsent } from './telemetry.ts';
 import { loadVrmAvatar } from './vrmAvatar.ts';
 import { loadWandererAvatar, type WandererAvatar } from './wandererAvatar.ts';
-import { World, type EdgeMarker } from './world.ts';
+import { awayFrom, edgeMarks, topCentre, visibleCaptions, type Mark } from './edgeMarks.ts';
+import { lineScale } from './previewLook.ts';
+import { litTiles, reachChange, type LitTile } from './reach.ts';
+import { World } from './world.ts';
 
 export interface Revision { revision: number; updated: string; recent: { date: string; summary: string }[] }
 export interface GameData { stage: StageFile; tunables: Tunables; revision: Revision; build: string }
@@ -95,6 +100,8 @@ interface DragSession {
 
 interface SectionRun {
   start: number;
+  /** Seconds the player has played this section: not the title, a pause, the establishing view or the finale (the clear time). */
+  elapsed: number;
   actions: number;
   hints: number;
   resets: number;
@@ -156,11 +163,34 @@ interface LiveFold {
 
 /** The player carried by a turning group: where they stand and face, in the frame of the group as it was when the turn began. */
 interface RideRun {
+  /** The group that carries them. */
+  group: string;
   local: THREE.Vector3;
   facing: THREE.Vector3;
   start: THREE.Quaternion;
   pivot: THREE.Vector3;
   to: string;
+}
+
+/** v0.5 clockwork: a tick of the section's clock under way. The player walks on `walk` (as during a handle's turn), or is carried (`ride`), or falls (`tipped`). */
+interface AutoTurn {
+  action: WaitAction;
+  walk: WalkMap;
+  ride: RideRun | null;
+  /** The sweep meets another module (validator rule C2: a stage with this is refused): the cycle goes round and turns nothing. */
+  jam: boolean;
+  tipped: boolean;
+}
+
+/** A return from a fall: the player drops, the screen goes dark, they are put on the last solid cell, the screen comes back. */
+interface Fall {
+  t: number;
+  times: ReturnTimes;
+  cause: 'tip' | 'floor';
+  from: string;
+  vy: number;
+  pos: THREE.Vector3;
+  placed: boolean;
 }
 
 /**
@@ -205,7 +235,7 @@ export class Game {
   private data: GameData;
   private sectionIndex = 0;
   private run: SectionRun;
-  private results: { name: string; sec: number; actions: number; optimal: number }[] = [];
+  private results: { name: string; sec: number; best: number; actions: number; optimal: number }[] = [];
   private fold: FoldSession | null = null;
   private time = 0;
   private last = performance.now();
@@ -230,6 +260,11 @@ export class Game {
   /** Fold Mode's drag, while a pointer holds the handle or the group, and the cursor the canvas shows. */
   private drag: DragSession | null = null;
   private handleHot = 0;
+  /** The floor tiles Fold Mode's preview has lit (the option on view), and how many of them can be seen and the markers for the rest. */
+  private lit: LitTile[] = [];
+  private edgeState: { seen: number; marks: Mark[] } = { seen: 0, marks: [] };
+  /** Where the preview's two captions stand in the world (the group's top where it is now, and where it will be), and whether it is blocked; null while none is shown. */
+  private anchors: { now: THREE.Vector3 | null; then: THREE.Vector3; blocked: boolean } | null = null;
   private cursor = '';
   /** A point of the group to take hold of, for the debug hook `grabPoint` (null until it has been asked for). */
   private bodyProbe: THREE.Vector3 | null = null;
@@ -242,6 +277,10 @@ export class Game {
   private swing: SwingRun | null = null;
   private live: LiveFold | null = null;
   private note: { html: string; until: number } | null = null;
+  /** v0.5 clockwork: the section's clock (null: none), the tick of it that is turning its groups, and a return from a fall under way. */
+  private clock: Clockwork | null = null;
+  private auto: AutoTurn | null = null;
+  private fall: Fall | null = null;
   /** The player walked over an exit while a handle's group was turning: the section clears as soon as the turn is over. */
   private exitPassed = false;
   /**
@@ -405,7 +444,7 @@ export class Game {
   }
 
   private newRun(): SectionRun {
-    return { start: this.time, actions: 0, hints: 0, resets: 0, hintTier: 0, lastProgress: this.time, optimal: 0, remaining: 0, hintStale: false };
+    return { start: this.time, elapsed: 0, actions: 0, hints: 0, resets: 0, hintTier: 0, lastProgress: this.time, optimal: 0, remaining: 0, hintStale: false };
   }
 
   private showTitle() {
@@ -546,6 +585,12 @@ export class Game {
     const sec = this.section;
     this.exitKeys = new Set(sec.exit.map((c) => cellKey(c)));
     this.run = this.newRun();
+    const spec = clockSpec(this.cs, sec.id);
+    this.clock = spec ? new Clockwork(spec) : null;
+    this.auto = null;
+    this.fall = null;
+    this.hud.fade(0);
+    this.lastSolid = '';
     this.run.optimal = solveSection(this.cs, sec.id).optimal ?? 0;
     this.run.remaining = this.run.optimal;
     const cp = this.cs.stage.checkpoints.find((c) => c.id === sec.start)!;
@@ -670,14 +715,16 @@ export class Game {
   /** One simulation step; also used by automated tests through the debug hook. */
   step(dt: number) {
     this.director?.update(dt);
-    this.time += dt;
-    const wm = this.walkMapNow(); // (while a handle turns a group, the part of the map that is safe to walk on)
+    if (this.mode !== 'pause') this.time += dt; // (game time: a pause is not part of it)
+    const wm = this.walkMapNow(); // (while a handle or the clock turns a group, the part of the map that is safe to walk on)
     const tun = this.data.tunables;
     const lockedMove = this.mode !== 'play';
     this.takeSwingInput(wm); // (before the walk: Space is the jump as well)
     if (this.swing) this.updateSwing(dt);
-    else if (this.live?.ride) {
+    else if (this.live?.ride || this.auto?.ride) {
       // carried by the group: put where it is once the world has moved (updateRide), no walking meanwhile
+    } else if (this.fall) {
+      // falling, or put back and waiting for the screen to come up: updateFall
     } else if (this.mode !== 'title' && this.mode !== 'pause' && this.mode !== 'clear' && this.mode !== 'shot')
       this.player.update(dt, this.input, this.rig.yaw, wm, {
         locked: lockedMove, walkSpeed: tun.player.walkSpeed, dash: tun.player.dashMultiplier, steer: this.steer,
@@ -706,18 +753,22 @@ export class Game {
     if (this.mode !== 'play') {
       this.world.setHandleTarget(null);
       this.world.previewThread.hide();
-    } else if (!this.swing && !this.live?.ride) {
+    } else if (!this.swing && !this.live?.ride && !this.auto?.ride && !this.fall) {
       const t = wm.tiles.get(this.player.cell);
       if (t && !this.groupOfModule.get(t.module)) this.lastSolid = this.player.cell;
     }
     this.updateEstablish(dt);
-    this.world.update(dt);
+    if ((this.mode === 'play' || this.mode === 'fold' || this.mode === 'anim') && !this.establish) this.run.elapsed += dt; // (the clear time: the player has the control)
+    this.updateClock(dt);
+    this.updateFall(dt);
+    if (this.mode !== 'pause') this.world.update(dt); // (a paused game stands still: a fold that was under way does not finish behind the dialog)
     this.updateRide(dt);
     this.city.update(dt);
     // (the mouse looks round the follow camera in play, and round the diorama in Fold Mode; neither while the establishing view runs)
     this.rig.update(dt, this.input, this.player.pos, { ...this.settings, distance: tun.camera.distance }, this.mode === 'play' && !this.establish, this.mode === 'fold' && !this.input.grabbing);
     this.world.applyShake(this.engine.camera, this.settings.reduceMotion); // (the stop of a fold shakes it a little; none with reduceMotion)
     this.updateGrabView(dt); // (the handle and the cursor stand where the camera has put the picture)
+    this.updateEdgeMarks();
     if (this.mode === 'play' || this.mode === 'fold' || this.mode === 'anim') {
       this.telemetry.samplePosition(this.player.cell);
       this.perfClock += dt;
@@ -743,7 +794,7 @@ export class Game {
 
   private updatePlay() {
     if (this.input.hit('Escape')) return this.openPause();
-    const busy = !!this.swing || !!this.live; // in the air on a thread, or a handle's group is turning
+    const busy = !!this.swing || !!this.live || !!this.auto?.ride || !!this.fall; // in the air on a thread, a handle's group is turning, carried by the clock, or coming back from a fall
     // an exit walked over while a handle's group was turning counts too: the section clears when the turn is over
     if (this.live && !this.live.ride && this.exitKeys.has(this.player.cell)) this.exitPassed = true;
     if (!busy && (this.exitPassed || this.exitKeys.has(this.player.cell))) return this.clearSection();
@@ -766,9 +817,9 @@ export class Game {
     return !!this.swing || !!this.live;
   }
 
-  /** The map the player walks on now: while a handle turns a group it is walkWhileMoving's part of the maps before and after. */
+  /** The map the player walks on now: while a handle or the clock turns a group it is walkWhileMoving's part of the maps before and after. */
   private walkMapNow(): WalkMap {
-    return this.live?.walk ?? this.cs.walkMap(this.state);
+    return this.live?.walk ?? this.auto?.walk ?? this.cs.walkMap(this.state);
   }
 
   /** The way the camera looks, along the ground (the way W walks, and the way Space prefers when two threads leave a cell). */
@@ -792,9 +843,15 @@ export class Game {
         lines.push('<kbd>Space</kbd> 続けて渡る');
       return;
     }
-    if (busy || this.establish) {
+    if (busy || this.establish || this.auto) {
       this.world.previewThread.hide();
       this.world.setHandleTarget(null);
+      // the clock is turning its groups: no thread holds and no handle turns until it has stopped (the solver's steps are atoms)
+      if (this.auto && !busy && this.input.hit('KeyQ', 'KeyE') && handlesInReach(this.cs, this.section.handles ?? [], this.state, this.player.cell).length) {
+        this.sound.denied();
+        this.say('時計仕掛けが動いている間は回せない');
+      }
+      if (this.auto && !busy && this.note && this.time < this.note.until) lines.push(this.note.html);
       return;
     }
     // a thread from this cell: the thread is drawn from ring to ring, and Space swings along it
@@ -826,7 +883,7 @@ export class Game {
 
   /** Space: from a cell with a thread, swing along it; in the last 40 % of a swing, go on along the next thread without landing. */
   private takeSwingInput(wm: WalkMap) {
-    if (this.mode !== 'play' || this.live || !this.input.hit('Space')) return;
+    if (this.mode !== 'play' || this.live || this.auto || this.fall || !this.input.hit('Space')) return;
     const forward = this.forwardOnGround();
     const s = this.swing;
     if (s) {
@@ -927,16 +984,7 @@ export class Game {
     const region = wm.region.get(this.player.cell);
     const walk = walkWhileMoving(this.cs, this.state, a, [...wm.region].filter(([, r]) => r === region).map(([k]) => k));
     const rails = railsWhileMoving(this.cs, this.state, a); // (every platform keeps its parapets, the closed edges toward the turning group get theirs)
-    let ride: RideRun | null = null;
-    if (outcome.ride) {
-      const start = this.world.pivotOf(a.group).quaternion.clone();
-      const pivot = new THREE.Vector3(...g.pivot);
-      ride = {
-        local: this.player.pos.clone().sub(pivot).applyQuaternion(start.clone().invert()),
-        facing: new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw)),
-        start, pivot, to: outcome.cell,
-      };
-    }
+    const ride = outcome.ride ? this.makeRide(a.group, outcome.cell) : null;
     this.live = { action: a, group: a.group, walk, ride };
     this.run.actions++;
     this.telemetry.log({ type: 'handle_step', section: sec.id, handle: a.handle, dir: a.dir, ok: true, cell: this.player.cell });
@@ -955,11 +1003,22 @@ export class Game {
 
   /** While a ride lasts: the player is where the group has carried the place they stood, facing as they did to the group. */
   private updateRide(dt: number) {
-    const ride = this.live?.ride;
+    const ride = this.live?.ride ?? this.auto?.ride;
     if (!ride) return;
-    const q = this.world.pivotOf(this.live!.group).quaternion;
+    const q = this.world.pivotOf(ride.group).quaternion;
     const pos = ride.local.clone().applyQuaternion(q).add(ride.pivot);
-    this.player.carry(dt, pos, this.rideYaw(ride, this.live!.group), false);
+    this.player.carry(dt, pos, this.rideYaw(ride, ride.group), false);
+  }
+
+  /** The player taken up by `group`: where they stand and face, in the group's frame as it is now. */
+  private makeRide(group: string, to: string): RideRun {
+    const start = this.world.pivotOf(group).quaternion.clone();
+    const pivot = new THREE.Vector3(...this.cs.groups.get(group)!.pivot);
+    return {
+      group, to, start, pivot,
+      local: this.player.pos.clone().sub(pivot).applyQuaternion(start.clone().invert()),
+      facing: new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw)),
+    };
   }
 
   /** Which way the rider faces now: as they did, turned with the group (a yaw, from the group's turn since the ride began). */
@@ -973,7 +1032,6 @@ export class Game {
   private endTurn(joined: number) {
     const live = this.live;
     if (!live) return;
-    const sec = this.section;
     this.state = this.world.state;
     if (live.ride) {
       // come down where the carrying has put them (the group's last pose, exactly), on the cell the core named: no jump to its middle
@@ -983,8 +1041,22 @@ export class Game {
     }
     this.live = null;
     this.sound.joined(joined); // one note, a step higher each, for every path the turn joined
-    const left = remainingActions(this.cs, sec.id, this.state, this.player.cell);
-    if (left !== null && left < this.run.remaining) {
+    this.takeStock(true);
+  }
+
+  /**
+   * What the player can still do from where they stand now: the hint clock starts over when the goal has come closer (`credit`), a
+   * hint on screen is pointed at the next step, and a position with no way on says so. A return from a fall takes stock without
+   * credit: it is no progress.
+   */
+  private takeStock(credit: boolean) {
+    let left: number | null = null;
+    try {
+      left = remainingActions(this.cs, this.section.id, this.state, this.player.cell);
+    } catch {
+      /* the cell is not on the walk map: the same as a position with no way on (the frame loop must not stop for it) */
+    }
+    if (credit && left !== null && left < this.run.remaining) {
       this.run.lastProgress = this.time; // the goal came closer: the hint clock starts over
       this.run.hintTier = 0;
     } else this.run.hintStale = true;
@@ -998,12 +1070,160 @@ export class Game {
     this.live = null;
     this.note = null;
     this.exitPassed = false;
+    this.auto = null; // (the clock starts a fresh rest: a tick that was turning its groups is dropped, and the groups are as the state has them)
+    this.fall = null;
+    this.hud.fade(0);
+    this.clock?.reset();
+    this.world.abortAuto();
     this.world.abortAction();
     this.world.handThread.hide();
     this.world.previewThread.hide();
     this.world.setHandleTarget(null);
     this.rig.swayWanted = 0;
     this.hud.chain(0);
+  }
+
+  // ---- v0.5 clockwork: a clock that turns the groups of the section on its own, and the return from a fall ----
+
+  /**
+   * Nothing of the clock moves while the player is part of an action the core takes as one atom: in the air on a thread, a handle's
+   * group turning, a console's fold or a drag, a return from a fall. The clock then waits at the end of its rest (the arc empty)
+   * and turns as soon as it may. So the solver's actions never overlap in time, and the player is never under two motions at once.
+   */
+  private get clockHeld(): boolean {
+    return !!this.swing || !!this.live || !!this.fall || this.world.animating || this.world.dragging || !!this.drag;
+  }
+
+  /** Every step: the clock runs through play, Fold Mode and a fold's animation; not in a pause or a menu, not before the player has control. */
+  private updateClock(dt: number) {
+    const clock = this.clock;
+    const running = this.mode === 'play' || this.mode === 'fold' || this.mode === 'anim';
+    if (!clock || !running || this.establish) {
+      this.world.updateClockFaces(dt, clock && this.mode !== 'title' ? { groups: clock.spec.groups, fill: clock.fill, imminent: false } : null);
+      return;
+    }
+    const ev = clock.step(dt, this.clockHeld);
+    if (ev.cue) this.sound.tick();
+    if (ev.begun) this.beginTick();
+    if (clock.moving && this.auto) this.world.driveAuto(clock.progress);
+    if (ev.ended) this.endTick();
+    this.world.updateClockFaces(dt, { groups: clock.spec.groups, fill: clock.fill, imminent: !clock.moving && clock.dwellLeft < 0.45 });
+  }
+
+  /**
+   * A tick begins: the core says what it does to the player where they stand. Carried (a ride): as with a handle's turn. Left (the
+   * tile stays): they walk on what the turn leaves. Tipped off (validator rule C3: the tile turns away from under them, or the
+   * body would be swept): they fall. The state changes at the end of the motion, as it does for a handle's step.
+   */
+  private beginTick() {
+    const sec = this.section;
+    const action: WaitAction = { kind: 'wait', section: sec.id };
+    const wm = this.cs.walkMap(this.state);
+    if (this.cs.sweepBlockers(this.state, action).length) {
+      this.auto = { action, walk: wm, ride: null, jam: true, tipped: false }; // (a jam, validator rule C2: the cycle goes round, nothing turns)
+      return;
+    }
+    const cell = this.player.cell;
+    const outcome = this.cs.waitOutcome(this.state, cell, sec.id);
+    const region = wm.region.get(cell);
+    const walk = walkWhileMoving(this.cs, this.state, action, region === undefined ? [] : [...wm.region].filter(([, r]) => r === region).map(([k]) => k));
+    let ride: RideRun | null = null;
+    if (outcome.ok && outcome.ride) ride = this.makeRide(this.groupOfModule.get(wm.tiles.get(cell)!.module)!, outcome.cell);
+    this.auto = { action, walk, ride, jam: false, tipped: !outcome.ok };
+    this.world.beginAuto(action, railsWhileMoving(this.cs, this.state, action));
+    if (ride) this.telemetry.log({ type: 'ride', section: sec.id, handle: `clock:${ride.group}`, from: cell, to: ride.to });
+    if (!outcome.ok) this.beginFall('tip');
+  }
+
+  /** A tick ends: the groups are in the state it reaches, a rider comes down on the cell the core named, a player whose floor went falls. */
+  private endTick() {
+    const auto = this.auto;
+    if (!auto) return;
+    this.auto = null;
+    if (!auto.jam) {
+      this.state = this.cs.apply(this.state, auto.action);
+      this.world.endAuto();
+      this.sound.thud(true);
+    }
+    const ride = auto.ride;
+    if (ride) {
+      const q = this.world.pivotOf(ride.group).quaternion;
+      const at = ride.local.clone().applyQuaternion(q).add(ride.pivot);
+      this.player.dismount(ride.to, this.cs.walkMap(this.state), at, this.rideYaw(ride, ride.group));
+    }
+    if (this.mode === 'fold' && this.fold) this.refreshFold(); // (the options and the picture were made for the state before)
+    if (this.fall) return; // (taken stock of when they are put back)
+    if (!ride && !this.cs.walkMap(this.state).tiles.has(this.player.cell)) return this.beginFall('floor');
+    this.takeStock(true);
+  }
+
+  /** Fold Mode is open as the clock's tick ends: the console's options (what blocks them) and the picture follow the new state. */
+  private refreshFold() {
+    const f = this.fold!;
+    f.options = this.cs.consoleActions(f.console, this.state);
+    f.index = Math.min(f.index, f.options.length - 1);
+    f.grab = this.foldGrab(f.console, f.options);
+    this.bodyProbe = null;
+    this.world.handle.show(!!f.grab);
+    this.showFoldOption();
+  }
+
+  /** A fold was chosen while the clock turns its groups: not now (the solver's actions are atoms). */
+  private refuseWhileClockTurns() {
+    this.sound.denied();
+    this.hud.toast('時計仕掛けが動いている間は、動かせません', '', 1400);
+  }
+
+  /** The clock's tick ends with the section: the groups stay where it would have stopped them, the faces go dark. */
+  private settleClock() {
+    const auto = this.auto;
+    this.auto = null;
+    if (auto && !auto.jam) {
+      this.state = this.cs.apply(this.state, auto.action);
+      this.world.endAuto();
+    }
+    this.fall = null;
+    this.hud.fade(0);
+    this.world.updateClockFaces(0, null);
+  }
+
+  /** The player has been tipped off or has lost the floor under them: they drop, the screen goes dark, and updateFall puts them back. */
+  private beginFall(cause: 'tip' | 'floor') {
+    if (this.fall) return;
+    this.fall = { t: 0, times: returnTimes(this.settings.reduceMotion), cause, from: this.player.cell, vy: 0, pos: this.player.pos.clone(), placed: false };
+    this.sound.fall(this.settings.reduceMotion);
+  }
+
+  /**
+   * The return: about 0.4 s of falling (not with reduceMotion), a fade to dark, then they stand on the last cell of a module that
+   * never moves (clockwork.ts respawnCell), and the screen comes up. The puzzle's state is not changed and the hint clock is not
+   * reset. If the clock is still turning its groups when the screen is dark, they are put down on a cell it leaves be, else after it.
+   */
+  private updateFall(dt: number) {
+    const f = this.fall;
+    if (!f || (this.mode !== 'play' && this.mode !== 'fold' && this.mode !== 'anim')) return;
+    f.t += dt;
+    if (f.t < f.times.fall) {
+      f.vy -= 14 * dt;
+      f.pos.y += f.vy * dt;
+      this.player.carry(dt, f.pos, this.player.yaw, true);
+    }
+    const dark = f.times.fall + f.times.out;
+    if (!f.placed && f.t >= dark) {
+      const start = cellKey(this.cs.stage.checkpoints.find((c) => c.id === this.section.start)!.at);
+      const to = respawnCell(this.cs, this.state, this.lastSolid, start);
+      if (!to || (this.auto && !this.auto.walk.tiles.has(to))) f.t = dark; // (still dark, waiting for the clock's turn to be over)
+      else {
+        this.player.land(to, this.walkMapNow(), this.player.yaw);
+        this.rig.cut();
+        f.placed = true;
+        this.telemetry.log({ type: 'respawn', section: this.section.id, from: f.from, to, reason: f.cause });
+        this.takeStock(false);
+      }
+    }
+    const { dark: level, part } = returnFade(f.times, f.t);
+    this.hud.fade(level);
+    if (part === 'done') this.fall = null;
   }
 
   /**
@@ -1013,7 +1233,7 @@ export class Game {
   private updateHints() {
     const sec = this.section;
     const t = sectionTunables(this.data.tunables.sections, sec.id);
-    if (this.director || this.swing || this.live) return;
+    if (this.director || this.swing || this.live || this.auto?.ride || this.fall) return;
     const idle = this.time - this.run.lastProgress;
     const want: 0 | 1 | 2 = idle > t.secondHintSec ? 2 : idle > t.firstHintSec ? 1 : 0;
     const raise = want > this.run.hintTier;
@@ -1033,14 +1253,18 @@ export class Game {
     this.hud.hint(this.hintText(this.run.hintTier === 1 ? 1 : 2, next));
   }
 
-  /** Tier 1 only says where to look; tier 2 names the console or handle and the move. A wait (the clockwork, later) says to wait. */
+  /**
+   * Tier 1 only says where to look; tier 2 names the console or handle and the move, and where to stand when that is not where
+   * the player is (clockwork.ts standingPlace). A wait says to wait: where, when the plan has the player spend it somewhere else.
+   */
   private hintText(tier: 1 | 2, next: PlanMove): string {
     const a = next.action;
-    if (a.kind === 'wait') return '少し待ってみよう。';
+    const where = standingPlace(this.cs, this.state, next, this.player.cell);
+    if (a.kind === 'wait') return where ? `${where}で、少し待ってみよう。` : '少し待ってみよう。';
     if (a.kind === 'step') {
       if (tier === 1) return '光っている把手を探してみよう。';
       const h = this.cs.handles.get(a.handle)!;
-      return `「${h.label?.ja ?? '把手'}」のそばで <kbd>${a.dir > 0 ? 'E' : 'Q'}</kbd> を押して回してみよう。`;
+      return `「${h.label?.ja ?? '把手'}」のそば${where ? `（${where}）` : ''}で <kbd>${a.dir > 0 ? 'E' : 'Q'}</kbd> を押して回してみよう。`;
     }
     if (tier === 1) return '脈打つように光っている操作盤を調べてみよう。';
     const c = this.cs.consoles.get(a.console)!;
@@ -1078,12 +1302,15 @@ export class Game {
     const f = this.fold!;
     const opt = f.options[f.index];
     const target = this.cs.apply(this.state, opt.action);
-    const markers = this.edgeChanges(opt.action);
-    this.world.preview(opt.action, opt.blockedBy, markers);
     const c = this.cs.consoles.get(f.console)!;
     const g = this.cs.groups.get(c.controls)!;
-    const reach = this.reachChange(target, cellKey(c.at));
+    // (the panel counts the tiles this fold opens from the console's cell, and the preview lights the same ones; a blocked fold opens nothing)
+    const reach = reachChange(this.cs, this.state, target, cellKey(c.at));
     const blocked = opt.blockedBy.length > 0;
+    this.lit = blocked ? [] : litTiles(this.cs, target, reach.gained);
+    this.anchors = this.captionAnchors(g.id, target, blocked);
+    this.world.setReduceMotion(this.settings.reduceMotion);
+    this.world.preview(opt.action, opt.blockedBy, this.lit, this.lineScale());
     this.hud.fold({
       title: g.label?.ja ?? g.id,
       index: f.index,
@@ -1092,9 +1319,33 @@ export class Game {
       blocked: blocked ? opt.blockedBy.map((b) => this.moduleName(b)).join('、') : null,
       fix: blocked ? this.blockerFix(opt.blockedBy) : null,
       frees: blocked ? [] : this.freedActions(f.console, target),
-      opens: reach.gained,
-      closes: reach.lost,
+      opens: reach.gained.length,
+      closes: reach.lost.length,
     });
+  }
+
+  /**
+   * Where the two captions of the preview stand: on the part of the group that is away from where it will be, and on the part of it
+   * that is away from where it is now (no 'now' caption for a group that turns about its own middle: it stays where it is).
+   */
+  private captionAnchors(group: string, target: PuzzleState, blocked: boolean) {
+    const of = (s: PuzzleState) => this.cs.worldBoxes(s).filter((b) => this.cs.modules.find((m) => m.id === b.module)?.group === group);
+    const was = of(this.state);
+    const will = of(target);
+    const now = awayFrom(was, will);
+    const then = awayFrom(will, was) ?? topCentre(will);
+    if (!then) return null;
+    return { now: now && new THREE.Vector3(now.x, now.y, now.z), then: new THREE.Vector3(then.x, then.y, then.z), blocked };
+  }
+
+  /** How much wider the preview's lines are drawn than their base width, so that they are about as wide on the screen in every section and window (previewLook.lineScale). */
+  private lineScale(): number {
+    const canvas = this.engine.renderer.domElement;
+    const height = canvas.clientHeight || 1;
+    const view = this.dioramaOf('fold');
+    const pose = view.pose(this.engine.camera.aspect);
+    const metre = height / (2 * pose.pos.distanceTo(view.centre) * Math.tan(THREE.MathUtils.degToRad(pose.fov) / 2));
+    return lineScale(metre);
   }
 
   /** Where the thing in the way can be moved from, e.g. 腕の塔は「塔の操作盤（岩棚）」で動かせる. Prefers a console the player can walk to. */
@@ -1132,22 +1383,6 @@ export class Game {
           out.push(`「${c.label?.ja ?? id}」で「${this.actionLabel(o.action)}」ができるようになる`);
     }
     return out.slice(0, 2);
-  }
-
-  /** How many tiles become reachable / unreachable from where the player stands. */
-  private reachChange(target: PuzzleState, cell: string): { gained: number; lost: number } {
-    const region = (s: PuzzleState) => {
-      const wm = this.cs.walkMap(s);
-      const r = wm.region.get(cell);
-      return new Set([...wm.region].filter(([, v]) => v === r).map(([k]) => k));
-    };
-    const now = region(this.state);
-    const next = region(target);
-    let gained = 0;
-    let lost = 0;
-    for (const k of next) if (!now.has(k)) gained++;
-    for (const k of now) if (!next.has(k)) lost++;
-    return { gained, lost };
   }
 
   private updateFold() {
@@ -1230,7 +1465,7 @@ export class Game {
   private grabDown(p: PointerSample): boolean {
     const f = this.fold;
     const grab = f?.grab;
-    if (this.mode !== 'fold' || !f || !grab || this.drag || this.world.animating || this.director) return false;
+    if (this.mode !== 'fold' || !f || !grab || this.drag || this.world.animating || this.director || this.auto) return false;
     const hit = this.pickGrab(p);
     if (!hit) return false;
     const cam = this.engine.camera;
@@ -1269,7 +1504,7 @@ export class Game {
       f.index = near;
       f.browsed.add(near);
       this.sound.select();
-      this.showFoldOption(); // (the ghost, the preview lines and the panel follow the stop that is nearest)
+      this.showFoldOption(); // (the colours, the tiles and the panel follow the stop that is nearest)
     }
   }
 
@@ -1290,6 +1525,7 @@ export class Game {
     this.showFoldOption();
     this.world.settleDrag(d.shown, { refused: r.kind === 'blocked', reduceMotion: this.settings.reduceMotion, durationScale: this.foldScale }, () => {
       this.drag = null;
+      if (this.fold) this.showFoldOption(); // (the group is home, and the puzzle's own state has taken the preview away: the option on view is shown again)
     });
   }
 
@@ -1310,9 +1546,12 @@ export class Game {
     });
   }
 
-  /** The panel and the preview while the group is held near the pose it started in: no ghost, and a line that says letting go changes nothing. */
+  /** The panel and the preview while the group is held near the pose it started in: no colours or tiles, and a line that says letting go changes nothing. */
   private showFoldRest() {
     const f = this.fold!;
+    this.lit = [];
+    this.anchors = null;
+    this.world.setReduceMotion(this.settings.reduceMotion);
     this.world.preview(null, [], []);
     const g = this.cs.groups.get(this.cs.consoles.get(f.console)!.controls)!;
     this.hud.fold({
@@ -1350,6 +1589,41 @@ export class Game {
       this.time,
       this.settings.reduceMotion,
     );
+  }
+
+  /**
+   * The lit tiles that cannot be seen (off the window, under the panel or a caption) are pointed to from the edge, with a count:
+   * what the picture shows and what the markers add up to are the panel's number (edgeMarks.ts).
+   */
+  private updateEdgeMarks() {
+    const canvas = this.engine.renderer.domElement;
+    const view = { width: canvas.clientWidth || 1, height: canvas.clientHeight || 1 };
+    const cam = this.engine.camera;
+    if (this.mode !== 'fold') {
+      this.edgeState = { seen: 0, marks: [] };
+      this.hud.edgeMarks([]);
+      this.hud.captions([]);
+      return;
+    }
+    cam.updateMatrixWorld();
+    const covered = this.hud.coverRects();
+    // the captions: where the group is now, and where it will be
+    const a = this.anchors;
+    const spots = a
+      ? ([['now', a.now], ['then', a.then]] as const).flatMap(([kind, at]) => {
+          const p = at && toPixel(cam, at, view);
+          return p ? [{ ...p, kind: kind as 'now' | 'then', blocked: a.blocked }] : [];
+        })
+      : [];
+    this.hud.captions(visibleCaptions(spots, view, covered));
+    if (!this.lit.length) {
+      this.edgeState = { seen: 0, marks: [] };
+      this.hud.edgeMarks([]);
+      return;
+    }
+    const points = this.lit.map((t) => toPixel(cam, new THREE.Vector3(t.x, t.y, t.z), view) ?? { x: view.width / 2, y: view.height * 3 });
+    this.edgeState = edgeMarks(points, view, covered);
+    this.hud.edgeMarks(this.edgeState.marks);
   }
 
   /** Take the mouse lock back after Fold Mode (a key press is no gesture the browser accepts for this: the next click takes it if it refused). */
@@ -1422,6 +1696,9 @@ export class Game {
     if (!committed) this.world.endDrag(); // (a fold that goes on from where the pointer let go of the group keeps what the drag set up)
     this.world.handle.show(false);
     this.setCursor('');
+    this.lit = [];
+    this.anchors = null;
+    this.world.setReduceMotion(this.settings.reduceMotion);
     this.world.preview(null, [], []);
     this.hud.fold(null);
     this.hud.holdHint(false);
@@ -1439,6 +1716,7 @@ export class Game {
 
   /** `from`: the group has been turned by hand and let go of at this angle (radians about its axis): the fold goes on from there. */
   private commit(a: Action, from?: number) {
+    if (this.auto && from === undefined) return this.refuseWhileClockTurns(); // (a drag cannot be under way: the clock waits for it, and grabDown does not take hold meanwhile)
     const sec = this.section;
     this.endEstablish(false); // (a fold made without Fold Mode, from the debug hooks)
     this.closeFold(true);
@@ -1542,8 +1820,11 @@ export class Game {
 
   private clearSection() {
     const sec = this.section;
-    const sec_ms = Math.round((this.time - this.run.start) * 1000);
-    this.results.push({ name: sec.name.ja, sec: sec_ms / 1000, actions: this.run.actions, optimal: this.run.optimal });
+    this.settleClock();
+    const sec_ms = Math.round(this.run.elapsed * 1000); // (game time of play: no title, pause, establishing view or finale in it)
+    const lap = recordBest(bestKey(this.cs.stage.stageId, sec.id), sec_ms / 1000);
+    this.results.push({ name: sec.name.ja, sec: sec_ms / 1000, best: lap.best, actions: this.run.actions, optimal: this.run.optimal });
+    this.hud.lapTime(fmtTime(lap.time), lap.record && lap.previous !== null ? `ベスト更新（前は ${fmtTime(lap.previous)}）` : lap.record ? 'ベスト（初めて）' : `ベスト ${fmtTime(lap.best)}`, lap.record);
     this.telemetry.log({
       type: 'section_clear', section: sec.id, ms: sec_ms, actions: this.run.actions, optimal: this.run.optimal,
       hints: this.run.hints, resets: this.run.resets,
@@ -1620,36 +1901,6 @@ export class Game {
     }
   }
 
-  /** Edges that a candidate action would open or close, for the preview markers and panel counts. */
-  private edgeChanges(a: Action): EdgeMarker[] {
-    const now = this.cs.walkMap(this.state);
-    const next = this.cs.walkMap(this.cs.apply(this.state, a));
-    const out: EdgeMarker[] = [];
-    const seen = new Set<string>();
-    const edgeId = (k: string, s: Side) => {
-      const t = (next.tiles.get(k) ?? now.tiles.get(k))!;
-      const n = cellKey(step(t.cell, s));
-      return [k, n].sort().join('|');
-    };
-    const isOpen = (wm: typeof now, k: string, s: Side) => !!wm.tiles.get(k)?.open[s];
-    for (const wm of [next, now])
-      for (const t of wm.tiles.values())
-        for (const s of SIDES) {
-          const a1 = isOpen(next, t.key, s);
-          const b1 = isOpen(now, t.key, s);
-          if (a1 === b1) continue;
-          const other = wm.tiles.get(cellKey(step(t.cell, s)));
-          if (other && other.module === t.module) continue; // a moving module's own seams are not news
-          const id = edgeId(t.key, s);
-          if (seen.has(id)) continue;
-          seen.add(id);
-          const f = cellFloor(t.cell);
-          const d = DIRS[s];
-          out.push({ pos: new THREE.Vector3(f[0] + d[0] * 2, t.floorY, f[2] + d[2] * 2), side: s, kind: a1 ? 'open' : 'close' });
-        }
-    return out;
-  }
-
   actionLabel(a: Action): string {
     if (a.kind === 'set') {
       const g = this.cs.groups.get(a.group)!;
@@ -1695,6 +1946,8 @@ export class Game {
           : null,
         turn: this.live ? { handle: this.live.action.handle, dir: this.live.action.dir, group: this.live.group, ride: this.live.ride ? { to: this.live.ride.to } : null, progress: this.world.animProgress } : null,
         target: this.world.targetedHandleId,
+        auto: this.auto ? { ride: this.auto.ride?.to ?? null, tipped: this.auto.tipped, jam: this.auto.jam } : null,
+        fall: this.fall ? { t: this.fall.t, placed: this.fall.placed, cause: this.fall.cause, from: this.fall.from, ...returnFade(this.fall.times, this.fall.t) } : null,
         prompt: document.querySelector('.prompt.show')?.textContent ?? '',
         chain: document.querySelector('.chain.show')?.textContent ?? '',
         pos: [this.player.pos.x, this.player.pos.y, this.player.pos.z] as const,
@@ -1708,6 +1961,20 @@ export class Game {
         return true;
       },
       openFold: (id: string) => this.openFold(id),
+      /** What Fold Mode's preview shows now (null when it shows nothing): the pose, the skin, the tiles and the blockers laid. */
+      preview: () => this.world.previewInfo(),
+      /** How many of the lit tiles can be seen, and the edge markers for the rest (null when Fold Mode is closed). */
+      edgeMarks: () => (this.mode === 'fold' ? { lit: this.lit.length, seen: this.edgeState.seen, marks: this.edgeState.marks } : null),
+      /** Make the option on show count as blocked by these pieces (the panel, the preview and E follow): to look at a red preview in a section the stage never blocks. */
+      blockPreview: (by: string[]) => {
+        const f = this.fold;
+        if (!f) return false;
+        f.options[f.index] = { ...f.options[f.index], blockedBy: by };
+        this.showFoldOption();
+        return true;
+      },
+      /** The option on show in Fold Mode: its index, and the options of the console with what blocks each. */
+      foldOptions: () => (this.fold ? { index: this.fold.index, options: this.fold.options.map((o) => ({ key: actionKey(o.action), blockedBy: o.blockedBy })) } : null),
       /** Which camera a group's fold gets: the 'diorama' (default) or the purpose-made 'view'. */
       foldCamera: (group: string, kind: 'diorama' | 'view') => (this.foldCameras[group] = kind),
       /** The establishing view is running. */
@@ -1728,6 +1995,7 @@ export class Game {
         this.abortMotion();
         this.state = state;
         this.world.setState(state, false);
+        this.establish = null; // (an establishing view that a section's clear began is not this section's)
         this.enterSection(index, false);
         this.mode = 'play';
         this.rig.setDiorama(null);
@@ -1736,6 +2004,19 @@ export class Game {
       route: (targets: string[]) => walkPath(this.walkMapNow(), this.player.cell, targets),
       /** The last cell the player stood on that no group moves (where the clockwork will put a rider it cannot carry on). */
       lastSolid: () => this.lastSolid,
+      /** The section's clock: its phase and where it is in its cycle, the rhythm, and how full the arc of the first clock face shows (null: no clock). */
+      clock: () =>
+        this.clock && {
+          phase: this.clock.phase, t: this.clock.t, dwellLeft: this.clock.dwellLeft, progress: this.clock.progress, fill: this.clock.fill, cycles: this.clock.cycles,
+          groups: this.clock.spec.groups, period: this.clock.spec.period, dwell: this.clock.spec.dwell, move: this.clock.spec.move,
+          face: this.clock.spec.groups.map((g) => this.world.clockFaceFill(g)), held: this.clock.held,
+        },
+      /** Put the clock `seconds` into a rest, at rest (sets a timing case up; the groups stay as the state has them). */
+      setClock: (seconds: number) => this.clock?.setRest(seconds),
+      /** How dark the screen is now (0 to 1). */
+      fade: () => Number(document.querySelector<HTMLElement>('.fade')?.style.opacity || 0),
+      /** The time card of the last section cleared, if it is up. */
+      lapTime: () => document.querySelector('.laptime.show')?.textContent ?? '',
       /** The cells a handle can be used from now. */
       reach: (handle: string) => this.cs.handleReach(handle, this.state),
       /** Stop (or resume) the game's own clock while the frame loop goes on drawing: `simulate` then steps it by hand. */

@@ -120,6 +120,13 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
   opacity: 0; transition: opacity .15s; pointer-events: none; }
 .chain b { color: var(--accent); font-weight: 700; }
 .chain.show { opacity: 1; }
+/* the time of the section just cleared, and the best of it on this machine (no leaderboard): on the left, level with the hint on the right */
+.laptime { position: absolute; top: 22%; left: var(--s-5); min-width: 168px; padding: var(--s-3) var(--s-4); background: var(--panel);
+  border: 1px solid var(--hairline); border-left: 3px solid var(--text-3); opacity: 0; transition: opacity .3s; pointer-events: none; }
+.laptime.show { opacity: 1; }
+.laptime .lap-time { font-family: var(--serif); font-size: var(--fs-4); letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.laptime .lap-best { margin-top: var(--s-1); font-size: var(--fs-1); letter-spacing: .06em; color: var(--text-2); }
+.laptime .lap-best.record { color: var(--text-1); font-weight: 600; }
 
 /* Fold Mode panel: label, option name, status, help */
 .panel { position: absolute; left: 50%; bottom: var(--s-6); transform: translateX(-50%); width: min(560px, calc(100vw - 2 * var(--s-4)));
@@ -137,9 +144,25 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
 .panel .status.frees { color: var(--status-frees); }
 .panel .status.ok { color: var(--status-ok); }
 .panel .status.ok::before { background: var(--accent); }
+/* the blocked line carries the hatch the blocked preview wears on the group: the meaning does not rest on the hue */
+.panel .status.blocked::before { background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 4px); outline: 1px solid currentColor; outline-offset: -1px; }
 .panel .help { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--hairline); font-size: var(--fs-1); color: var(--text-2); }
 .panel .help kbd + kbd { margin-left: var(--s-1); }
 .panel .help span { white-space: nowrap; } /* (a narrow window breaks the line between the hints, not inside one) */
+
+/* the lit floor tiles Fold Mode's preview cannot show (off the window, under the panel): an arrow at the edge and a count */
+.edge-marks { position: absolute; inset: 0; pointer-events: none; }
+.edge-mark { position: absolute; width: 0; height: 0; }
+.edge-mark .arrow { position: absolute; left: -12px; top: -12px; width: 24px; height: 24px; background: var(--accent); outline: 2px solid var(--bg); outline-offset: -1px;
+  clip-path: polygon(100% 50%, 18% 12%, 38% 50%, 18% 88%); }
+.edge-mark b { position: absolute; left: 0; top: 0; padding: 1px var(--s-2); background: var(--panel); border: 1px solid var(--accent);
+  color: var(--text-1); font-size: var(--fs-1); font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
+
+/* the two captions of the preview: where the group is now (the outline) and where it will be */
+.pose-caption { position: absolute; transform: translate(-50%, calc(-100% - 8px)); padding: 1px var(--s-2); background: var(--panel); border: 1px solid var(--hairline-strong);
+  color: var(--text-1); font-size: var(--fs-1); font-weight: 600; letter-spacing: .06em; white-space: nowrap; opacity: .92; }
+.pose-caption.then { border-color: var(--accent); }
+.pose-caption.then.blocked { border-color: var(--status-blocked); color: var(--status-blocked); }
 
 .hint { position: absolute; top: 22%; right: var(--s-5); width: min(340px, calc(100vw - 2 * var(--s-4))); padding: var(--s-3) var(--s-4);
   background: var(--panel); border: 1px solid var(--hairline); border-left: 3px solid var(--text-3);
@@ -165,6 +188,7 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
 .modal .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-top: var(--s-5); }
 .modal table { width: 100%; margin: 0 0 var(--s-4); border-collapse: collapse; font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .modal td { padding: var(--s-2); border-bottom: 1px solid var(--hairline); }
+.modal td .best { display: block; font-size: var(--fs-1); color: var(--text-3); }
 .modal tr:last-child td { border-bottom: 0; font-weight: 600; }
 .modal textarea { display: block; width: 100%; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); line-height: 1.6; resize: vertical;
   background: transparent; border: 1px solid var(--hairline-strong); border-radius: var(--radius); }
@@ -184,6 +208,8 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
 
 .flash { background: var(--text-1); opacity: 0; transition: opacity .5s; }
 .flash.on { opacity: .85; transition: opacity .05s; }
+/* the screen goes dark while the player is brought back from a fall: the game sets the opacity every step, so there is no transition */
+.fade { background: var(--bg); opacity: 0; }
 .crosshair { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: var(--text-2); }
 .mobile { display: flex; align-items: center; justify-content: center; text-align: center; padding: var(--s-5); background: var(--bg); pointer-events: auto; font-size: var(--fs-3); line-height: 1.8; }
 
@@ -208,6 +234,7 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
   .modal .actions .btn { flex: 1 1 auto; padding: 0 var(--s-3); }
   .modal .actions .btn.primary { min-height: 44px; font-size: var(--fs-2); letter-spacing: .08em; }
   .hint { top: 20%; left: var(--s-4); right: var(--s-4); width: auto; }
+  .laptime { top: 12%; left: var(--s-4); }
   .panel { padding: var(--s-3) var(--s-4); }
 }
 

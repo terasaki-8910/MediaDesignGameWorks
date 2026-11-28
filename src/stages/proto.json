@@ -2,36 +2,43 @@
   "schema": "fold-city/stage@1",
   "stageId": "proto",
   "version": "0.1.0",
-  "title": { "ja": "試作：糸と把手と乗る", "en": "Prototype: threads, handles, riding" },
+  "title": { "ja": "試作：移動と時計仕掛け", "en": "Prototype: movement and clockwork" },
   "seed": 5,
   "modules": [
-    { "id": "s_a", "type": "tile", "at": [-17, 3, 6], "params": { "size": [2, 1] } },
+    { "id": "s_a", "type": "tile", "at": [-17, 3, 6], "params": { "size": [2, 1] }, "label": { "ja": "出発の足場", "en": "Starting platform" } },
     { "id": "s_t1", "type": "tether", "at": [-16, 3, 6], "params": { "facing": "E" } },
 
-    { "id": "s_b", "type": "tile", "at": [-12, 3, 6], "params": { "size": [4, 1] } },
+    { "id": "s_b", "type": "tile", "at": [-12, 3, 6], "params": { "size": [4, 1] }, "label": { "ja": "中ほどの足場", "en": "Middle platform" } },
     { "id": "s_t2", "type": "tether", "at": [-12, 3, 6], "params": { "facing": "W" } },
     { "id": "s_ring", "type": "tether", "at": [-9, 3, 6], "group": "g_ring", "params": { "facing": "N" } },
 
-    { "id": "s_c", "type": "tile", "at": [-3, 3, 6], "params": { "size": [2, 1] } },
+    { "id": "s_c", "type": "tile", "at": [-3, 3, 6], "params": { "size": [2, 1] }, "label": { "ja": "浮き石", "en": "Stepping stone" } },
     { "id": "s_t3", "type": "tether", "at": [-3, 3, 6], "params": { "facing": "W" } },
     { "id": "s_t4", "type": "tether", "at": [-2, 3, 6], "params": { "facing": "E" } },
 
-    { "id": "s_d", "type": "tile", "at": [1, 3, 6], "params": { "size": [1, 1] } },
+    { "id": "s_d", "type": "tile", "at": [1, 3, 6], "params": { "size": [1, 1] }, "label": { "ja": "浮き石", "en": "Stepping stone" } },
     { "id": "s_t5", "type": "tether", "at": [1, 3, 6], "params": { "facing": "W" } },
     { "id": "s_t6", "type": "tether", "at": [1, 3, 6], "params": { "facing": "E" } },
 
-    { "id": "s_e", "type": "tile", "at": [4, 3, 6], "params": { "size": [2, 1] } },
+    { "id": "s_e", "type": "tile", "at": [4, 3, 6], "params": { "size": [2, 1] }, "label": { "ja": "橋の手前の足場", "en": "Platform before the bridge" } },
     { "id": "s_t7", "type": "tether", "at": [4, 3, 6], "params": { "facing": "W" } },
 
     { "id": "s_bridge", "type": "bridge", "at": [6, 3, 6], "group": "g_bridge", "params": { "length": 3, "inset": 0.4 } },
-    { "id": "s_f", "type": "tile", "at": [9, 3, 6], "params": { "size": [1, 1] } },
+    { "id": "s_f", "type": "tile", "at": [9, 3, 6], "params": { "size": [1, 1] }, "label": { "ja": "橋の向こうの足場", "en": "Platform beyond the bridge" } },
 
-    { "id": "r_a", "type": "tile", "at": [10, 3, 6], "params": { "size": [3, 2] } },
+    { "id": "r_a", "type": "tile", "at": [10, 3, 6], "params": { "size": [3, 2] }, "label": { "ja": "渡し板の手前の足場", "en": "Platform by the ferry" } },
     { "id": "r_ferry", "type": "bridge", "at": [11, 3, 5], "yaw": 1, "group": "g_ferry", "params": { "length": 3, "inset": 0.4 } },
-    { "id": "r_c", "type": "tile", "at": [13, 3, 4], "params": { "size": [3, 1] } },
+    { "id": "r_c", "type": "tile", "at": [13, 3, 4], "params": { "size": [3, 1] }, "label": { "ja": "街路の手前の足場", "en": "Platform before the street" } },
     { "id": "r_street", "type": "bridge", "at": [14, 3, 3], "yaw": 1, "group": "g_street", "params": { "length": 3 } },
-    { "id": "r_d", "type": "tile", "at": [13, 3, 0], "params": { "size": [3, 1] } },
-    { "id": "r_gate", "type": "deco", "at": [14, 3, 0], "params": { "kind": "gate", "size": 1 } }
+    { "id": "r_d", "type": "tile", "at": [13, 3, 0], "params": { "size": [3, 1] }, "label": { "ja": "出口の足場", "en": "Exit platform" } },
+
+    { "id": "k_t1", "type": "tether", "at": [15, 3, 0], "group": "g_kring", "params": { "facing": "N" } },
+    { "id": "k_ferry", "type": "bridge", "at": [21, 3, 0], "yaw": 1, "group": "g_kferry", "params": { "length": 3, "inset": 0.4 }, "label": { "ja": "時計仕掛けの渡し板", "en": "Clockwork ferry" } },
+    { "id": "k_t2", "type": "tether", "at": [21, 3, 0], "group": "g_kferry", "params": { "facing": "W" } },
+    { "id": "k_c", "type": "tile", "at": [23, 3, -1], "params": { "size": [3, 1] }, "label": { "ja": "対岸の足場", "en": "Far platform" } },
+    { "id": "k_plank", "type": "bridge", "at": [26, 3, -1], "group": "g_kplank", "params": { "length": 1 }, "label": { "ja": "転がる板", "en": "Rolling plank" } },
+    { "id": "k_d", "type": "tile", "at": [27, 3, -1], "params": { "size": [3, 1] }, "label": { "ja": "門の足場", "en": "Gate platform" } },
+    { "id": "r_gate", "type": "deco", "at": [28, 3, -1], "yaw": 1, "params": { "kind": "gate", "size": 1 } }
   ],
   "groups": [
     {
@@ -56,6 +63,24 @@
       "id": "g_street", "kind": "states", "pivot": [58, 11.4, 16], "axis": "x", "states": [3, 0], "initial": 0, "durationMs": 3200,
       "label": { "ja": "折り畳まれた街路", "en": "Folded street" },
       "stateLabels": [{ "ja": "垂れ下がっている", "en": "Hanging" }, { "ja": "水平になっている", "en": "Level" }]
+    },
+    {
+      "id": "g_kring", "kind": "states", "pivot": [62, 12, 2], "axis": "y", "states": [0, 1, 2, 3], "initial": 0, "durationMs": 700,
+      "label": { "ja": "糸の輪", "en": "Thread ring" },
+      "stateLabels": [
+        { "ja": "北を向いている", "en": "Facing north" }, { "ja": "西を向いている", "en": "Facing west" },
+        { "ja": "南を向いている", "en": "Facing south" }, { "ja": "東を向いている", "en": "Facing east" }
+      ]
+    },
+    {
+      "id": "g_kferry", "kind": "states", "pivot": [86, 12, -2], "axis": "y", "states": [0, 1], "initial": 0, "durationMs": 1800, "auto": { "periodMs": 4000, "dwellMs": 2000 },
+      "label": { "ja": "時計仕掛けの渡し板", "en": "Clockwork ferry" },
+      "stateLabels": [{ "ja": "輪を差し出している", "en": "Holding out its ring" }, { "ja": "対岸へ渡っている", "en": "Across to the far side" }]
+    },
+    {
+      "id": "g_kplank", "kind": "states", "pivot": [106, 11.7, -2], "axis": "x", "states": [0, 2], "initial": 0, "durationMs": 1800, "auto": { "periodMs": 4000, "dwellMs": 2000 },
+      "label": { "ja": "転がる板", "en": "Rolling plank" },
+      "stateLabels": [{ "ja": "表を向けている", "en": "Face up" }, { "ja": "裏返っている", "en": "Turned over" }]
     }
   ],
   "interactables": [],
@@ -63,7 +88,8 @@
     { "id": "h_ring", "at": [-10, 3, 5], "controls": "g_ring", "reach": 3, "label": { "ja": "輪の把手", "en": "Ring handle" } },
     { "id": "h_bridge", "at": [4, 3, 5], "controls": "g_bridge", "reach": 4, "label": { "ja": "橋の把手", "en": "Bridge handle" } },
     { "id": "h_ferry", "at": [13, 3, 6], "controls": "g_ferry", "reach": 3, "label": { "ja": "渡し板の把手", "en": "Ferry handle" } },
-    { "id": "h_street", "at": [16, 3, 3], "controls": "g_street", "reach": 3, "label": { "ja": "街路の把手", "en": "Street handle" } }
+    { "id": "h_street", "at": [16, 3, 3], "controls": "g_street", "reach": 3, "label": { "ja": "街路の把手", "en": "Street handle" } },
+    { "id": "h_kring", "at": [15, 3, -1], "controls": "g_kring", "reach": 3, "label": { "ja": "出口の輪の把手", "en": "Exit ring handle" } }
   ],
   "sections": [
     {
@@ -93,13 +119,28 @@
         "ja": "一枚の渡し板が、運河へ突き出している。街路は折り畳まれ、空から垂れ下がっている。",
         "en": "A ferry plank juts out over the canal. The street hangs folded from the sky."
       }
+    },
+    {
+      "id": "p_clock",
+      "name": { "ja": "時計仕掛け", "en": "Clockwork" },
+      "groups": ["g_kring", "g_kferry", "g_kplank"],
+      "consoles": [],
+      "handles": ["h_kring"],
+      "start": "cp_3",
+      "exit": [[28, 3, -1]],
+      "intent": { "teaches": ["clockwork", "wait", "tether"], "optimalActions": { "min": 1, "max": 1 }, "mustUse": ["h_kring"], "maxDeadEndStates": 0 },
+      "intro": {
+        "ja": "渡し板と板が、一定の間隔で動いている。止まっている間だけ、渡れる。",
+        "en": "A ferry and a plank turn on a clock. You can cross only while they rest."
+      }
     }
   ],
   "checkpoints": [
     { "id": "cp_1", "at": [-17, 3, 6], "facing": "E" },
-    { "id": "cp_2", "at": [11, 3, 7], "facing": "N" }
+    { "id": "cp_2", "at": [11, 3, 7], "facing": "N" },
+    { "id": "cp_3", "at": [15, 3, 0], "facing": "E" }
   ],
-  "goal": { "at": [14, 3, 0] },
+  "goal": { "at": [28, 3, -1] },
   "visualTheme": {
     "sky": ["#140f3a", "#f0a7a0", "#2a2346"],
     "fog": { "color": "#9a7f9e", "density": 0.0042 },

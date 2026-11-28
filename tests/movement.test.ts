@@ -20,21 +20,25 @@ const s0 = cs.initialState();
 const step = (handle: string, group: string, dir: 1 | -1): StepAction => ({ handle, group, kind: 'step', dir });
 const faced = (state: PuzzleState, ring: number): PuzzleState => ({ ...state, g_ring: ring });
 
-test('the prototype stage validates: two sections of 2 optimal actions each, no dead ends, each with an exit', () => {
+test('the prototype stage validates: three sections, no dead ends, each with an exit; the one warning is the rolling plank, on purpose', () => {
   const r = validateFiles(['src/stages/proto.json']);
   assert.equal(r.ok, true);
   const report = r.reports[0];
-  assert.deepEqual(report.issues, []);
-  assert.deepEqual(Object.keys(report.sections), ['p_threads', 'p_ferry']);
+  // C3: the clockwork plank turns over, and a player on it is tipped off and comes back (validator rule C3, used on purpose)
+  assert.deepEqual(report.issues.map((i) => [i.rule, i.level]), [['C3', 'warning']]);
+  assert.match(report.issues[0].message, /g_kplank at 26,3,-1/);
+  assert.deepEqual(Object.keys(report.sections), ['p_threads', 'p_ferry', 'p_clock']);
   for (const sec of stage.sections) {
     const m = report.sections[sec.id];
-    assert.ok(m.optimal !== null && m.optimal >= 2 && m.optimal <= 4, `${sec.id}: ${m.optimal} optimal actions`);
+    assert.ok(m.optimal !== null && m.optimal >= 1 && m.optimal <= 4, `${sec.id}: ${m.optimal} optimal actions`);
     assert.equal(m.deadEnds, 0, `${sec.id}: no dead ends`);
     assert.ok(sec.exit.length > 0, `${sec.id}: has an exit`);
     assert.ok(sec.intro?.ja && sec.intro.ja.length > 10, `${sec.id}: a caption`);
   }
   assert.ok(report.sections.p_ferry.rides >= 1, 'the ferry section has a ride');
   assert.ok(report.sections.p_threads.links >= 4, 'the first section crosses at least four threads');
+  const clock = report.sections.p_clock;
+  assert.deepEqual([clock.optimal, clock.waits, clock.links, clock.rides], [1, 2, 1, 1], 'the clockwork section: one action, two waits, a thread and a ride');
 });
 
 test('a thread seen from either landing cell goes to the other, and the first swing of the stage needs no action', () => {

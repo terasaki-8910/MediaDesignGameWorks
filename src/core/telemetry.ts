@@ -10,6 +10,8 @@ export type TelemetryEvent =
   | { t: number; type: 'swing'; section: string; from: string; to: string; chain: number }
   | { t: number; type: 'handle_step'; section: string; handle: string; dir: 1 | -1; ok: boolean; blockedBy?: string[]; cell: string }
   | { t: number; type: 'ride'; section: string; handle: string; from: string; to: string }
+  // v0.5 clockwork: the player was tipped off a turning platform (or lost the floor) and was put back on the last cell of a module that never moves
+  | { t: number; type: 'respawn'; section: string; from: string; to: string; reason: 'tip' | 'floor' }
   | { t: number; type: 'reset'; section: string; reason: 'manual' | 'softlock' }
   | { t: number; type: 'hint'; section: string; tier: 1 | 2 }
   | { t: number; type: 'pos'; samples: [number, string][] }
@@ -31,7 +33,7 @@ export interface TelemetryBatch {
 
 const TYPES = new Set([
   'session_start', 'section_enter', 'action', 'preview', 'reset', 'hint', 'pos', 'section_clear', 'game_clear', 'feedback',
-  'perf', 'session_end', 'swing', 'handle_step', 'ride',
+  'perf', 'session_end', 'swing', 'handle_step', 'ride', 'respawn',
 ]);
 const SHORT = /^[\w.,:\- ]{0,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -69,10 +71,11 @@ export function validateBatch(input: unknown): { batch?: TelemetryBatch; errors:
     if (e.type === 'pos' && !(Array.isArray(e.samples) && e.samples.length <= 600 && e.samples.every(isSample))) continue;
     if ('cell' in e && !(typeof e.cell === 'string' && CELL.test(e.cell))) continue;
     if (e.type === 'action' && !(typeof e.action === 'string' && ACTION.test(e.action))) continue;
-    if ((e.type === 'swing' || e.type === 'ride') && !['from', 'to'].every((k) => typeof e[k] === 'string' && CELL.test(e[k] as string))) continue;
+    if ((e.type === 'swing' || e.type === 'ride' || e.type === 'respawn') && !['from', 'to'].every((k) => typeof e[k] === 'string' && CELL.test(e[k] as string))) continue;
     if (e.type === 'swing' && !(Number.isInteger(e.chain) && (e.chain as number) >= 0 && (e.chain as number) <= 32)) continue;
     if ((e.type === 'handle_step' || e.type === 'ride') && !(typeof e.handle === 'string' && ID.test(e.handle))) continue;
     if (e.type === 'handle_step' && !(e.dir === 1 || e.dir === -1)) continue;
+    if (e.type === 'respawn' && !(e.reason === 'tip' || e.reason === 'floor')) continue;
     if ('blockedBy' in e && !(Array.isArray(e.blockedBy) && e.blockedBy.length <= 8 && e.blockedBy.every((x) => typeof x === 'string' && ID.test(x))))
       continue;
     for (const k of ['fun', 'difficulty', 'clarity'])
