@@ -25,7 +25,8 @@ export interface FoldPanel {
 
 export interface ClearStats {
   totalSec: number;
-  sections: { name: string; sec: number; actions: number; optimal: number }[];
+  /** `best`: the best time of the section on this machine (the time just made, if it is the best). */
+  sections: { name: string; sec: number; best?: number; actions: number; optimal: number }[];
 }
 
 export interface RevisionEntry { date: string; summary: string }
@@ -72,6 +73,7 @@ const KEYS: { caps?: string[]; label?: string; text: string }[] = [
   { caps: ['Q', 'E'], text: '光っている把手を回す（届く範囲で、カメラが向いている把手を）。操作盤のマスでは E は Fold Mode' },
   { caps: ['E'], text: 'コンソールを起動・決定' },
   { caps: ['A', 'D'], text: '変形先を選ぶ（Fold Mode）' },
+  { label: '時計仕掛け', text: '輪の弧が減り、「チッ」と鳴ると、足場が動く。止まっている間に渡る。動いている間は糸も把手も使えず、板の上にいると落ちて、最後に立っていた足場へ戻される' },
   { caps: ['R'], text: 'パズルをやり直す' },
   { caps: ['Esc'], text: 'ポーズ' },
 ];
@@ -110,6 +112,10 @@ export class Hud {
   private pauseEl = h('div', 'layer modal');
   private clearEl = h('div', 'layer modal');
   private flashEl = h('div', 'layer flash');
+  private fadeEl = h('div', 'layer fade');
+  private fadeLevel = 0;
+  private lapEl = h('div', 'laptime');
+  private lapTimer = 0;
   private toastTimer = 0;
   private titleTimer = 0;
   private titleShown = false;
@@ -123,7 +129,7 @@ export class Hud {
     this.toastEl.setAttribute('role', 'status');
     this.hintEl.setAttribute('role', 'status');
     // later siblings paint on top: the dialogs go over the title
-    root.append(this.toastEl, this.statusEl, this.promptEl, this.chainEl, this.panelEl, this.marksEl, this.hintEl, this.flashEl, this.titleEl, this.controlsEl, this.pauseEl, this.clearEl);
+    root.append(this.toastEl, this.statusEl, this.promptEl, this.chainEl, this.lapEl, this.panelEl, this.marksEl, this.hintEl, this.flashEl, this.fadeEl, this.titleEl, this.controlsEl, this.pauseEl, this.clearEl);
     // Capture phase on window: this runs before the game's own key handler, which swallows Tab and Space and would
     // otherwise see the Escape that closes a dialog.
     window.addEventListener('keydown', (e) => this.onKey(e), true);
@@ -313,6 +319,9 @@ export class Hud {
     this.hint(null);
     this.prompt(null);
     this.chain(0);
+    this.fade(0);
+    clearTimeout(this.lapTimer);
+    this.lapEl.classList.remove('show');
     this.fold(null);
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
@@ -435,6 +444,22 @@ export class Hud {
     return !!text && this.hintEl.classList.contains('show') && this.hintEl.innerHTML === text;
   }
 
+  /** The screen's darkness (0 to 1) while the player is brought back from a fall (the game sets it every step; clear it with 0). */
+  fade(level: number) {
+    const v = Math.min(1, Math.max(0, level));
+    if (v === this.fadeLevel || (v !== 0 && v !== 1 && Math.abs(v - this.fadeLevel) < 0.004)) return;
+    this.fadeLevel = v;
+    this.fadeEl.style.opacity = v === 0 ? '' : String(v);
+  }
+
+  /** The time of the section just cleared and the best of it on this machine, for a few seconds (the next section's card comes up beside it). */
+  lapTime(time: string, best: string, record: boolean, ms = 4600) {
+    this.lapEl.innerHTML = `<div class="lap-time">${escapeHtml(time)}</div><div class="lap-best${record ? ' record' : ''}">${escapeHtml(best)}</div>`;
+    this.lapEl.classList.add('show');
+    clearTimeout(this.lapTimer);
+    this.lapTimer = window.setTimeout(() => this.lapEl.classList.remove('show'), ms);
+  }
+
   flash() {
     this.flashEl.classList.add('on');
     setTimeout(() => this.flashEl.classList.remove('on'), 90);
@@ -501,7 +526,7 @@ export class Hud {
     const box = dialogBox(heading, 'wide');
     box.tabIndex = -1; // focus lands on the dialog itself; Tab then goes to the first rating
     const rows = stats.sections
-      .map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>${fmt(s.sec)}</td><td>変形 ${s.actions} 回（最短 ${s.optimal}）</td></tr>`)
+      .map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>${fmt(s.sec)}${s.best !== undefined ? `<span class="best">ベスト ${fmt(s.best)}</span>` : ''}</td><td>変形 ${s.actions} 回（最短 ${s.optimal}）</td></tr>`)
       .join('');
     box.append(h('div', '', `<table>${rows}<tr><td>合計</td><td>${fmt(stats.totalSec)}</td><td></td></tr></table>`));
     const fb: { fun?: number; difficulty?: number; clarity?: number; text?: string } = {};

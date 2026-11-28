@@ -120,6 +120,13 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
   opacity: 0; transition: opacity .15s; pointer-events: none; }
 .chain b { color: var(--accent); font-weight: 700; }
 .chain.show { opacity: 1; }
+/* the time of the section just cleared, and the best of it on this machine (no leaderboard): on the left, level with the hint on the right */
+.laptime { position: absolute; top: 22%; left: var(--s-5); min-width: 168px; padding: var(--s-3) var(--s-4); background: var(--panel);
+  border: 1px solid var(--hairline); border-left: 3px solid var(--text-3); opacity: 0; transition: opacity .3s; pointer-events: none; }
+.laptime.show { opacity: 1; }
+.laptime .lap-time { font-family: var(--serif); font-size: var(--fs-4); letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.laptime .lap-best { margin-top: var(--s-1); font-size: var(--fs-1); letter-spacing: .06em; color: var(--text-2); }
+.laptime .lap-best.record { color: var(--text-1); font-weight: 600; }
 
 /* Fold Mode panel: label, option name, status, help */
 .panel { position: absolute; left: 50%; bottom: var(--s-6); transform: translateX(-50%); width: min(560px, calc(100vw - 2 * var(--s-4)));
@@ -181,6 +188,7 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
 .modal .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-top: var(--s-5); }
 .modal table { width: 100%; margin: 0 0 var(--s-4); border-collapse: collapse; font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
 .modal td { padding: var(--s-2); border-bottom: 1px solid var(--hairline); }
+.modal td .best { display: block; font-size: var(--fs-1); color: var(--text-3); }
 .modal tr:last-child td { border-bottom: 0; font-weight: 600; }
 .modal textarea { display: block; width: 100%; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); line-height: 1.6; resize: vertical;
   background: transparent; border: 1px solid var(--hairline-strong); border-radius: var(--radius); }
@@ -200,6 +208,8 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
 
 .flash { background: var(--text-1); opacity: 0; transition: opacity .5s; }
 .flash.on { opacity: .85; transition: opacity .05s; }
+/* the screen goes dark while the player is brought back from a fall: the game sets the opacity every step, so there is no transition */
+.fade { background: var(--bg); opacity: 0; }
 .crosshair { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: var(--text-2); }
 .mobile { display: flex; align-items: center; justify-content: center; text-align: center; padding: var(--s-5); background: var(--bg); pointer-events: auto; font-size: var(--fs-3); line-height: 1.8; }
 
@@ -224,6 +234,7 @@ kbd { font: inherit; font-weight: 600; color: var(--accent); border: 1px solid v
   .modal .actions .btn { flex: 1 1 auto; padding: 0 var(--s-3); }
   .modal .actions .btn.primary { min-height: 44px; font-size: var(--fs-2); letter-spacing: .08em; }
   .hint { top: 20%; left: var(--s-4); right: var(--s-4); width: auto; }
+  .laptime { top: 12%; left: var(--s-4); }
   .panel { padding: var(--s-3) var(--s-4); }
 }
 

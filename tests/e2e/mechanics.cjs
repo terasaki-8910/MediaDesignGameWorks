@@ -2,10 +2,14 @@
 // page.mouse) in the game's own live loop: a swing on a thread lands exactly on the far cell, a chain goes on without landing, a
 // handle turns its group from inside its reach and from nowhere else, a step the player blocks says so and changes nothing, a
 // ride lands on the cell the solver named, a group in the middle of a turn cannot be walked onto; and the whole prototype is
-// solved from its start by keys alone, timed. Teleports (`__fold.teleport`, `scene`) only set a case up; the other hooks only read.
+// solved from its start by keys alone, timed. The third section is clockwork (v0.5): a thread that holds only while the groups
+// rest, a swing late in the rest, the ferry's ride, walking while the clock turns, the plank's tip-off and the return, the pause, the
+// clock's cue under reduceMotion, the clear time and its best (with a blocked store). Teleports (`__fold.teleport`, `scene`) only set a
+// case up; the other hooks only read, and the clock's timings are set with `halt`, `setClock` and `simulate`.
 // Needs a running build: `npm run build && npm run preview` (or set BASE_URL to a deployment).
 // MECHANICS_OUT=<dir> also saves the pictures for looking at (a swing mid-arc, a chain, a targeted handle, a ride mid-turn, a
-// blocked step), taken with the game's clock held (`halt`) at the moment they show. MECHANICS_Q=high draws them at the best tier.
+// blocked step, the clock ring mid-rest, a timed swing, a ride on the clockwork, the return fade), taken with the game's clock held
+// (`halt`) at the moment they show. MECHANICS_Q=high draws them at the best tier.
 // The e2e job of .github/workflows/ci.yml runs this (Linux, software WebGL); locally, install the browser once with `npx playwright install chromium`.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -61,7 +65,7 @@ const CENTRE = (c) => { const [x, , z] = c.split(',').map(Number); return [x * 4
   await page.close();
 }
 
-const page = await open('&stage=proto&telemetry=1');
+let page = await open('&stage=proto&telemetry=1');
 console.log(`mechanics: ${await describeBackend(browser, page)}`);
 const F = (fn, ...a) => page.evaluate(fn, ...a);
 const cell = () => F(() => window.__fold.cell());
@@ -109,22 +113,37 @@ const moment = async (name, body, check = async () => {}) => {
     await F(() => window.__fold.halt(false));
   }
 };
-/** Walk to one of the cells by keys alone: a key held until the cell changes, a thread crossed with Space. */
+/** Walk to one of the cells by keys alone: a key held until the cell changes, a thread crossed with Space (once it is drawn: a thread that ends on the clock's group holds only while it rests). */
 const walkTo = async (P, targets, { guard = 400 } = {}) => {
   const goal = [].concat(targets);
   const g = (fn, ...a) => P.evaluate(fn, ...a);
-  const waitIdle = () => P.waitForFunction(() => { const l = window.__fold.live(); return !l.swing && !l.turn; }, null, { polling: 'raf', timeout: 60000 });
+  const waitIdle = () => P.waitForFunction(() => { const l = window.__fold.live(); return !l.swing && !l.turn && !l.fall && !(l.auto && l.auto.ride); }, null, { polling: 'raf', timeout: 60000 });
   for (let n = 0; n < guard; n++) {
     await waitIdle();
     const here = await g(() => window.__fold.cell());
     if (goal.includes(here)) return;
-    const route = await g((t) => window.__fold.route(t), goal);
+    let route = await g((t) => window.__fold.route(t), goal);
+    // (while the clock turns its groups the map has fewer ways: they come back as it stops)
+    for (let k = 0; k < 300 && !(route && route.length); k++) {
+      await P.waitForTimeout(100);
+      route = await g((t) => window.__fold.route(t), goal);
+    }
     assert.ok(route && route.length, `there is a route from ${here} to ${goal}`);
+    // (the clock may have carried the player meanwhile: a route from where they were is no route from where they are)
+    const now = await g(() => window.__fold.cell());
+    if (now !== here) continue;
     const dir = dirOf(here, route[0]);
     if (!dir) {
       // a thread: the next cell is not a neighbour; Space swings along it (the camera faces east: the thread going east is taken)
-      await P.keyboard.press('Space');
-      await P.waitForFunction((c) => window.__fold.cell() === c && !window.__fold.live().swing, route[0], { polling: 'raf', timeout: 20000 });
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await P.waitForFunction(() => window.__fold.live().threads.preview, null, { polling: 'raf', timeout: 60000 });
+        await P.keyboard.press('Space');
+        const result = await P
+          .waitForFunction((c) => { const l = window.__fold.live(); return window.__fold.cell() === c && !l.swing ? 'landed' : !l.swing && !l.threads.preview ? 'missed' : false; }, route[0], { polling: 'raf', timeout: 30000 })
+          .then((h) => h.jsonValue());
+        if (result === 'landed') break;
+      }
+      if (goal.includes(route[0])) return; // (the landing may be on a group the clock takes away at once: the player has arrived all the same)
       continue;
     }
     await P.keyboard.down(DIRKEY[dir]);
@@ -150,7 +169,7 @@ await settle(38); // (about 42 s since the section began: past the 40 s of the d
 assert.match(await hint(), /把手/, 'the first hint points at a handle');
 assert.equal(await F(() => window.__fold.game.world.hintedHandle), 'h_ring', 'and the handle the plan starts with pulses');
 await settle(60);
-assert.match(await hint(), /「輪の把手」のそばで\s*Q\s*を押して回してみよう/, 'the second names the handle and the key');
+assert.match(await hint(), /「輪の把手」のそば（中ほどの足場の上）で\s*Q\s*を押して回してみよう/, 'the second names the handle and the key, and where to stand (the handle is out of reach from the start)');
 
 // ---- 1. a swing: Space at a ring, along the thread, onto the far cell exactly ----
 await teleport('-16,3,6');
@@ -445,7 +464,354 @@ await page.close();
   assert.equal(calm.sway, 0, 'and not with reduceMotion');
 }
 
-// ---- 10. the whole prototype from its start, by keys alone, timed ----
+// ---- 11. clockwork (the third section, p_clock): a thread that holds only while the groups rest, a swing late in the rest, the
+// ferry's ride, walking while the clock turns, the plank's tip-off and the return, the pause. The game's own clock is held (`halt`) and
+// stepped by hand (`simulate`), so a timing is the same on every machine; the input is real (page.keyboard).
+{
+  page = await open('&stage=proto&telemetry=1');
+  await F(() => window.__fold.start());
+  await page.waitForTimeout(300);
+  await F(() => window.__fold.halt(true));
+  await settle(4);
+  const clock = () => F(() => window.__fold.clock());
+  const ringE = { ...initial, g_kring: 3 }; // the ring on the starting platform faces the gap
+  const STUB = '21,3,0'; // the ferry's end where the thread lands (it carries the player to FAR)
+  const FAR = '22,3,-1';
+  const PLANK = '26,3,-1';
+  /** Step the held game by hand until the in-page predicate holds (it throws if that takes longer than `max` game seconds). */
+  const stepUntil = async (pred, what, max = 30, arg = null) => {
+    for (let t = 0; t <= max; t += 1 / 30) {
+      if (await F(pred, arg)) return t;
+      await F(() => window.__fold.simulate(1 / 30));
+    }
+    assert.fail(`never: ${what}`);
+  };
+  const angle = (g) => F((id) => 2 * Math.acos(Math.min(1, Math.abs(window.__fold.game.world.pivotOf(id).quaternion.w))), g);
+  const lookAtFrom = (cx, cz, up, back, side = 0) =>
+    F(([x, z, u, b, s]) => {
+      const g = window.__fold.game;
+      const c = g.player.pos.clone().set(x, 12.4, z);
+      g.rig.setFrame(c, 7, g.player.pos, c.clone().add(g.player.pos.clone().set(s, u, b)));
+      g.rig.cut();
+    }, [cx, cz, up, back, side]);
+  const lookBack = () => F(() => { window.__fold.game.rig.setFrame(null); window.__fold.game.rig.cut(); });
+  /** A still of the held game (MECHANICS_OUT): the clock is not touched. */
+  const still = async (name, body, check = async () => {}) => {
+    await body();
+    await check();
+    if (OUT) {
+      await F(() => document.querySelectorAll('.toast, .hint').forEach((e) => e.classList.remove('show'))); // (the card of the first section is no caption for these)
+      await page.waitForTimeout(500);
+      const buf = await page.screenshot();
+      fs.mkdirSync(OUT, { recursive: true });
+      fs.writeFileSync(path.join(OUT, `${String(++shotNo).padStart(2, '0')}-${name}.png`), buf);
+      assert.equal(blankReason(frameStats(decodePng(buf))), null, `${name} is not a blank frame`);
+    }
+  };
+
+  // -- the clock's rhythm, and the face on the ferry
+  await setup(2, ringE, '15,3,0');
+  assert.equal(await F(() => window.__fold.section()), 'p_clock');
+  let c = await clock();
+  assert.deepEqual([c.groups, c.period, c.dwell, c.move], [['g_kferry', 'g_kplank'], 4, 2, 2], 'one clock for two groups: it rests for 2 s and turns for 2 s');
+  console.log(`clockwork: ${c.groups.join(' + ')} on one clock, periodMs 4000, dwellMs 2000 (rest ${c.dwell} s, motion ${c.move} s)`);
+  await still('clock-ring-mid-dwell', async () => {
+    await teleport('21,3,-1'); // the ferry's middle tile, over its pivot
+    await F(() => window.__fold.setClock(0.9));
+    await F(() => window.__fold.simulate(0.2));
+    await lookAtFrom(86, -2, 6.5, 5.5);
+    await F(() => window.__fold.simulate(0.2));
+  }, async () => {
+    c = await clock();
+    assert.equal(c.phase, 'dwell');
+    assert.ok(Math.abs(c.fill - (1 - c.t / 2)) < 0.02 && c.fill > 0.3 && c.fill < 0.5, `the arc is a little under half full at t ${c.t.toFixed(2)} (${c.fill})`);
+    assert.ok(c.face.every((x) => Math.abs(x - c.fill) < 0.05), `and both clock faces show it (${c.face})`);
+  });
+  await lookBack();
+
+  // -- a thread that holds only while the groups rest
+  await setup(2, ringE, '15,3,0');
+  await F(() => window.__fold.setClock(0.3));
+  await settle(0.1);
+  l = await live();
+  assert.equal(l.threads.preview, true, 'in the rest the thread to the ferry is drawn');
+  assert.match(l.prompt, /Space\s*渡る/, 'and the prompt says Space crosses');
+  c = await clock();
+  assert.ok(c.fill > 0.7, `the arc is nearly full at the start of the rest (${c.fill})`);
+  await F(() => window.__fold.setClock(1.99)); // the motion is about to begin
+  await settle(0.1);
+  c = await clock();
+  assert.equal(c.phase, 'move');
+  l = await live();
+  assert.equal(l.threads.preview, false, 'the groups are turning: the thread is gone');
+  assert.doesNotMatch(l.prompt, /渡る/, 'and so is the prompt');
+  assert.ok(l.auto && !l.auto.ride && !l.auto.tipped, 'a tick is turning the groups, and the player on the platform is left where they are');
+  assert.equal(c.fill, 0, 'the arc is empty through the motion');
+  await page.keyboard.press('Space');
+  await settle(0.3);
+  assert.equal((await live()).swing, null, 'Space swings nothing outside the rest');
+  assert.equal(await cell(), '15,3,0');
+  await settle(1.7); // (the motion is over: the ferry is across)
+  c = await clock();
+  assert.equal(c.phase, 'dwell');
+  assert.equal((await state()).g_kferry, 1);
+  l = await live();
+  assert.equal(l.threads.preview, false, 'with the ferry across its ring has turned away: no thread in this rest either');
+  await page.keyboard.press('Space');
+  await settle(0.3);
+  assert.equal((await live()).swing, null);
+  // a miss costs one more cycle: the thread is back in the next rest of the ferry's first state
+  const waited = await stepUntil(() => window.__fold.clock().phase === 'dwell' && window.__fold.game.state.g_kferry === 0, 'the thread to come back', 12);
+  assert.ok(waited > 3, `the retry is a whole cycle on (${waited.toFixed(1)} s)`);
+  assert.equal((await live()).threads.preview, true, 'the thread is drawn again');
+  assert.match((await live()).prompt, /Space\s*渡る/);
+
+  // -- a swing begun at the very end of the rest: the clock waits for it, the swing lands on the ferry, and the ferry carries them over
+  await F(() => window.__fold.setClock(1.9));
+  await settle(0.02);
+  const queuedBefore = (await queued('swing')).length;
+  await page.keyboard.press('Space');
+  await stepUntil(() => !!window.__fold.live().swing, 'the swing to begin', 2);
+  await still('timed-swing', async () => {
+    await F(() => window.__fold.simulate(0.3)); // (about 40 % of the way)
+    await lookAtFrom(74, 2, 12, 15); // (over the span between the two platforms, with the ferry's face in the picture)
+    await F(() => window.__fold.simulate(0.05));
+  }, async () => {
+    c = await clock();
+    const s = (await live()).swing;
+    assert.ok(s && s.k > 0.25 && s.k < 0.6, `mid-arc (${s?.k})`);
+    assert.equal(c.held, true, 'the rest is over but the clock waits for the swing in the air');
+    assert.equal(c.phase, 'held');
+    assert.equal(c.fill, 0, 'with the arc empty');
+    assert.equal((await state()).g_kferry, 0, 'and the ferry has not moved under the swing');
+  });
+  await lookBack();
+  await F(() => window.__fold.setYaw(-Math.PI / 2));
+  await stepUntil((cell) => window.__fold.cell() === cell && !window.__fold.live().swing, 'the swing to land on the ferry', 3, STUB);
+  assert.deepEqual((await queued('swing')).slice(queuedBefore).map((e) => [e.from, e.to, e.chain]), [['15,3,0', STUB, 0]]);
+  l = await live();
+  const landed = l.pos;
+  const [lx, lz] = CENTRE(STUB);
+  near(landed[0], lx, 0.03, 'landed on the ferry at the middle of its cell: x (the motion begins in the same step: a hair of it)');
+  near(landed[2], lz, 0.03, 'z');
+  // the motion begins the moment the swing is over, and carries the player
+  await stepUntil(() => !!window.__fold.live().auto?.ride, 'the ferry to carry the player', 1);
+  assert.equal((await live()).auto.ride, FAR, 'the core says where the ride ends');
+  await page.keyboard.down('KeyD'); // the keys do nothing while they are carried
+  await settle(1.0);
+  l = await live();
+  assert.ok(l.auto && l.auto.ride === FAR && l.turn === null, 'a clock ride, not a handle turn');
+  const [a1, a2] = [await angle('g_kferry'), await angle('g_kplank')];
+  assert.ok(a1 > 0.5 && a2 > 0.5, `both groups are turning at once (${a1.toFixed(2)}, ${a2.toFixed(2)} rad)`);
+  assert.ok(Math.hypot(l.pos[0] - landed[0], l.pos[2] - landed[2]) > 1, 'the player has been carried away from where they landed');
+  assert.equal((await clock()).face.reduce((a, b) => a + b, 0), 0, 'no arc through the motion');
+  await still('ride-on-clockwork', async () => {
+    await lookAtFrom(86, -2, 7, 7.5, -3);
+    await F(() => window.__fold.simulate(0.15));
+  }, async () => assert.ok((await live()).auto?.ride, 'mid-ride'));
+  await lookBack();
+  await stepUntil(() => !window.__fold.live().auto, 'the ferry to stop', 3);
+  await page.keyboard.up('KeyD');
+  assert.equal(await cell(), FAR, 'the ride lands on the cell the core named');
+  const st = await state();
+  assert.deepEqual([st.g_kferry, st.g_kplank, st.g_kring], [1, 1, 3], 'both groups are in the state of the next tick, and the rest of the puzzle as it was');
+  assert.deepEqual((await queued('ride')).map((e) => [e.handle, e.from, e.to]), [['clock:g_kferry', STUB, FAR]], 'the ride is logged');
+  assert.equal(await F(() => window.__fold.lastSolid()), '15,3,0', 'the last cell on a module that never moves is where the swing began');
+  assert.equal((await live()).fall, null, 'and nobody fell');
+
+  // -- walking while the clock turns: the way across opens as it stops, and a held key takes the player over the plank
+  await setup(2, { ...ringE, g_kferry: 1, g_kplank: 1 }, '25,3,-1'); // the far platform's east end: the plank is turned over, the ferry across
+  await F(() => window.__fold.setClock(1.9));
+  await page.keyboard.down('KeyW'); // east, at the plank
+  await settle(0.3);
+  l = await live();
+  assert.ok(l.auto && !l.auto.ride, 'a tick is turning the plank back up');
+  assert.equal(await cell(), '25,3,-1', 'held back at the closed edge: a group that is turning is not walked onto');
+  await stepUntil(() => !window.__fold.live().auto, 'the plank to come up', 3);
+  const crossed = await stepUntil(() => window.__fold.cell() === '27,3,-1', 'the held key to take the player over the plank', 4);
+  await page.keyboard.up('KeyW');
+  assert.ok(crossed < 1.6, `over the plank within the rest (${crossed.toFixed(2)} s of its 2 s)`);
+  assert.equal((await live()).fall, null);
+  assert.equal((await queued('respawn')).length, 0, 'in time: nobody was tipped');
+
+  // -- a tip-off and the return: the plank turns over under a player who stays on it
+  await setup(2, ringE, '25,3,-1');
+  assert.equal(await F(() => window.__fold.lastSolid()), '25,3,-1');
+  await F(() => window.__fold.setClock(0)); // (a fresh rest: the plank is face up for two seconds)
+  await page.keyboard.down('KeyW');
+  await stepUntil(() => window.__fold.cell() === '26,3,-1', 'the walk onto the plank', 3);
+  await page.keyboard.up('KeyW');
+  await settle(0.3);
+  assert.equal(await cell(), PLANK);
+  const hintClock = await F(() => window.__fold.game.run.lastProgress);
+  const beforeTip = await state();
+  await F(() => window.__fold.setClock(1.95));
+  await stepUntil(() => !!window.__fold.live().fall, 'the fall to begin', 1);
+  l = await live();
+  assert.equal(l.auto.tipped, true, 'the core says the rider is tipped off');
+  assert.equal(l.fall.part, 'fall');
+  const y0 = l.pos[1];
+  await settle(0.3);
+  l = await live();
+  assert.ok(l.pos[1] < y0 - 0.2, `they drop (${(y0 - l.pos[1]).toFixed(2)} m in 0.3 s)`);
+  assert.equal(await cell(), PLANK, 'the cell they fall from is still the cell the core knows');
+  let dark = 0;
+  await still('return-fade', async () => {
+    await stepUntil(() => window.__fold.fade() >= 0.55, 'the screen to go dark', 2);
+    dark = await F(() => window.__fold.fade());
+  }, async () => assert.ok(dark >= 0.55 && dark < 1, `the screen is dark (${dark.toFixed(2)})`));
+  let peak = 0;
+  await stepUntil(() => { window.__peak = Math.max(window.__peak ?? 0, window.__fold.fade()); return window.__fold.live().fall?.part === 'back' && window.__fold.fade() < 0.6; }, 'the screen to be coming back', 4);
+  await still('return-back', async () => {}, async () => {
+    assert.equal(await cell(), '25,3,-1', 'they are back on the last solid cell as the screen comes up');
+    assert.ok((await live()).fall.placed);
+  });
+  await stepUntil(() => { window.__peak = Math.max(window.__peak ?? 0, window.__fold.fade()); return !window.__fold.live().fall; }, 'the return to be over', 4);
+  peak = await F(() => window.__peak);
+  assert.ok(peak > 0.99, `the screen goes fully dark (${peak.toFixed(2)})`);
+  assert.equal(await F(() => window.__fold.fade()), 0, 'and comes back');
+  assert.equal(await cell(), '25,3,-1', 'they stand on the last solid cell');
+  l = await live();
+  near(l.pos[1], 12, 0.05, 'on its floor');
+  await stepUntil(() => !window.__fold.live().auto, 'the turn that went on without them to end', 3);
+  assert.deepEqual(await state(), { ...beforeTip, g_kferry: 1, g_kplank: 1 }, 'the puzzle is as it was, but for the clock\'s own tick');
+  assert.equal(await F(() => window.__fold.game.run.lastProgress), hintClock, 'the hint clock was not reset');
+  assert.deepEqual((await queued('respawn')).map((e) => [e.section, e.from, e.to, e.reason]), [['p_clock', PLANK, '25,3,-1', 'tip']], 'the return is logged');
+  assert.equal(await F(() => window.__fold.section()), 'p_clock');
+  assert.equal(await F(() => window.__fold.mode()), 'play');
+
+  // -- the pause: the clock, and the world with it, stand still; a turn under way does not finish behind the dialog
+  await setup(2, initial, '15,3,0');
+  await F(() => window.__fold.setClock(1.5));
+  await settle(1.0); // (half a second into the motion)
+  const t1 = await clock();
+  const swingAngle = await angle('g_kferry');
+  assert.ok(t1.phase === 'move' && swingAngle > 0.1, 'the ferry is turning');
+  await page.keyboard.press('Escape');
+  await settle(0.1);
+  assert.equal(await F(() => window.__fold.mode()), 'pause');
+  const t2 = await clock();
+  const gameTime = await F(() => window.__fold.game.time);
+  await settle(3);
+  const t3 = await clock();
+  assert.equal(t3.t, t2.t, 'the clock does not run in the pause');
+  assert.equal(t3.cycles, t2.cycles);
+  near(await angle('g_kferry'), swingAngle, 0.05, 'and the ferry does not go on turning (it was just a little further when the pause took hold)');
+  assert.equal(await F(() => window.__fold.game.time), gameTime, 'game time does not run either');
+  assert.equal(await F(() => window.__fold.mode()), 'pause');
+  await page.keyboard.press('Escape'); // (the dialog closes)
+  await settle(0.1);
+  assert.equal(await F(() => window.__fold.mode()), 'play');
+  await settle(1.0);
+  assert.ok((await clock()).t > t3.t + 0.8, 'the clock runs again once the game does');
+  // a handle's turn under way is held too (the old bug: it finished behind the dialog and put the game back into play)
+  await setup(2, initial, '15,3,0');
+  await F(() => window.__fold.setClock(0.1));
+  await page.keyboard.press('KeyQ');
+  await stepUntil(() => !!window.__fold.live().turn, 'the ring to begin its turn', 1);
+  await settle(0.25);
+  const p0 = (await live()).turn.progress;
+  assert.ok(p0 > 0.05 && p0 < 0.9, `the ring is part of the way round (${p0})`);
+  await page.keyboard.press('Escape');
+  await settle(0.1);
+  await settle(3);
+  assert.equal(await F(() => window.__fold.mode()), 'pause', 'still in the pause: the turn did not finish and put the game back into play');
+  assert.equal((await state()).g_kring, 0, 'and the state is as it was');
+  const p1 = (await live()).turn?.progress;
+  near(p1, p0, 0.05, 'the turn stands where it was');
+  await page.keyboard.press('Escape');
+  await settle(0.1);
+  await stepUntil(() => !window.__fold.live().turn, 'the turn to finish once the game runs again', 3);
+  assert.equal((await state()).g_kring, 3);
+  await F(() => window.__fold.halt(false));
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await page.waitForTimeout(300);
+  await page.close();
+}
+
+// ---- 12. the clock's cue is a sound, not a movement: reduceMotion keeps the tick and drops the flicker of the arc ----
+{
+  const cues = async (settings) => {
+    const R = await open('&stage=proto', { width: 640, height: 360 }, settings);
+    const r = (fn, ...a) => R.evaluate(fn, ...a);
+    await r(() => window.__fold.start());
+    await R.waitForTimeout(300);
+    await r(() => window.__fold.halt(true));
+    await r(() => window.__fold.simulate(4));
+    const init = await r(() => ({ ...window.__fold.game.state }));
+    await r((s) => window.__fold.scene(2, s), init);
+    await r(() => {
+      window.__ticks = 0;
+      window.__glow = [];
+      window.__fold.game.sound.tick = () => window.__ticks++;
+    });
+    await r(() => {
+      for (let i = 0; i < 8 * 60; i++) {
+        window.__fold.simulate(1 / 60);
+        const c = window.__fold.clock();
+        if (c.phase === 'dwell' && c.dwellLeft < 0.4 && c.dwellLeft > 0.02) window.__glow.push(Number(window.__fold.game.world.faces.get('g_kferry').material.color.g.toFixed(4)));
+      }
+    });
+    const out = { ticks: await r(() => window.__ticks), glow: await r(() => window.__glow) };
+    await R.close();
+    return out;
+  };
+  const plain = await cues(null);
+  const calm = await cues({ reduceMotion: true });
+  assert.equal(plain.ticks, 2, 'the cue sounds once a cycle: twice in eight seconds');
+  assert.equal(calm.ticks, 2, 'and with reduceMotion too: it is sound, not movement');
+  assert.ok(new Set(plain.glow).size > 3, 'the arc flickers over the last moments of the rest');
+  assert.equal(new Set(calm.glow).size, 1, 'and does not with reduceMotion');
+}
+
+// ---- 13. the clear time and its best: shown at the exit, kept in the browser's storage, and a blocked store only means no best ----
+{
+  const keptOf = (R) => R.evaluate(() => { try { return JSON.parse(localStorage.getItem('fold-city:best') ?? '{}'); } catch { return 'blocked'; } });
+  // a fresh browser: the first time is the best
+  const R = await open('&stage=proto');
+  await R.evaluate(() => { try { localStorage.removeItem('fold-city:best'); } catch { /* */ } });
+  await R.evaluate(() => window.__fold.start());
+  await R.waitForTimeout(300);
+  await R.evaluate(() => window.__fold.halt(true));
+  await R.evaluate(() => window.__fold.simulate(4)); // (the establishing view is over: 4 s of it do not count)
+  await R.evaluate(() => window.__fold.simulate(12.3)); // twelve seconds of play
+  await R.evaluate(() => window.__fold.game.step(0.001));
+  const exit1 = await R.evaluate(() => window.__fold.game.section.exit[0].join(','));
+  await R.evaluate((c) => window.__fold.teleport(c.split(',').map(Number)), exit1);
+  await R.evaluate(() => window.__fold.simulate(0.3));
+  const kept = await keptOf(R);
+  assert.deepEqual(Object.keys(kept), ['proto/p_threads'], 'the best of the section is stored under its stage and id');
+  assert.ok(kept['proto/p_threads'] > 12 && kept['proto/p_threads'] < 20, `it is the time of play (${kept['proto/p_threads']} s): neither the establishing view nor anything else is in it`);
+  const card = await R.evaluate(() => window.__fold.lapTime());
+  assert.match(card, /0:1\d\.\d/, `the time is shown (${card})`);
+  assert.match(card, /ベスト（初めて）/, 'with the best: the first time is the best');
+  await R.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await R.close();
+  // a blocked store: no best is remembered and the game plays on
+  const B = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  B.setDefaultTimeout(180000);
+  await B.addInitScript(() => {
+    const blocked = () => { throw new DOMException('blocked', 'SecurityError'); };
+    Object.defineProperty(window, 'localStorage', { configurable: true, get: blocked });
+  });
+  B.on('pageerror', (e) => errors.push(e.message));
+  await B.route('**/api/telemetry', (route) => route.fulfill({ status: 202, body: '{"ok":true}' }));
+  await B.goto(`${BASE}?debug=1&q=${QUALITY}&stage=proto`, { waitUntil: 'load' });
+  await B.waitForFunction(() => !!window.__fold, null, { timeout: 60000 });
+  await B.waitForFunction(() => { const b = document.querySelector('.btn.primary'); return !!b && !b.disabled; }, null, { timeout: 120000 });
+  await B.evaluate(() => window.__fold.start());
+  await B.waitForTimeout(300);
+  await B.evaluate(() => window.__fold.halt(true));
+  await B.evaluate(() => window.__fold.simulate(4));
+  const exit2 = await B.evaluate(() => window.__fold.game.section.exit[0].join(','));
+  await B.evaluate((c) => window.__fold.teleport(c.split(',').map(Number)), exit2);
+  await B.evaluate(() => window.__fold.simulate(0.3));
+  assert.equal(await B.evaluate(() => window.__fold.section()), 'p_ferry', 'the section is cleared and the game goes on with a blocked store');
+  assert.match(await B.evaluate(() => window.__fold.lapTime()), /0:0\d\.\d/, 'and the time is shown');
+  await B.close();
+}
+
+// ---- 10. the whole prototype from its start, by keys alone, timed (the clockwork section too: its waits are the clock's, not a key's) ----
 {
   const P = await open('&stage=proto');
   const g = (fn, ...a) => P.evaluate(fn, ...a);
@@ -455,20 +821,53 @@ await page.close();
   const started = Date.now();
   const log = [];
   let cleared = 0;
+  // where a player stands to cross the plank when the clock lets it down: at its edge, holding the key (the way opens as the clock stops)
+  const STAND = { p_clock: '25,3,-1' };
+  const laps = [];
   for (let n = 0; n < 40; n++) {
     const mode = await g(() => window.__fold.mode());
     if (mode === 'finale' || mode === 'clear') break;
     const section = await g(() => window.__fold.section());
     const moves = await g(() => window.__fold.moves());
+    if (process.env.MECHANICS_DEBUG)
+      console.log(`solve ${((Date.now() - started) / 1000).toFixed(1)} s: ${section} at ${await g(() => window.__fold.cell())} clock ${JSON.stringify(await g(() => { const c = window.__fold.clock(); return c && [c.phase, +c.t.toFixed(2)]; }))} state ${await g(() => JSON.stringify(window.__fold.game.state))} moves ${moves.map((x) => `${x.key}@${x.at}`).join(' ')}`);
+    const leave = (s) => P.waitForFunction((x) => window.__fold.section() !== x || ['finale', 'clear'].includes(window.__fold.mode()), s, { timeout: 60000 });
+    const cleared1 = async () => {
+      cleared++;
+      laps.push(await g(() => window.__fold.lapTime()));
+      log.push(`${section} cleared at ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    };
     if (!moves.length) {
       const exit = await g(() => window.__fold.game.section.exit.map((c) => c.join(',')));
       await walkTo(P, exit);
-      await P.waitForFunction((s) => window.__fold.section() !== s || ['finale', 'clear'].includes(window.__fold.mode()), section, { timeout: 15000 });
-      cleared++;
-      log.push(`${section} cleared at ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      await leave(section);
+      await cleared1();
       continue;
     }
     const m = moves[0];
+    if (m.action.kind === 'wait') {
+      const last = moves.length === 1 && STAND[section];
+      await walkTo(P, last ? STAND[section] : m.at);
+      if (last) {
+        // the last wait lets the plank down: hold the key toward the exit, and the held key takes the player over as the clock stops
+        const exit = (await g(() => window.__fold.game.section.exit.map((c) => c.join(','))))[0].split(',').map(Number);
+        const here = (await g(() => window.__fold.cell())).split(',').map(Number);
+        const dir = exit[0] > here[0] ? 'E' : exit[0] < here[0] ? 'W' : exit[2] > here[2] ? 'S' : 'N';
+        await P.keyboard.down(DIRKEY[dir]);
+        try {
+          await leave(section);
+        } finally {
+          await P.keyboard.up(DIRKEY[dir]);
+        }
+        await cleared1();
+        continue;
+      }
+      const before = JSON.stringify(await g(() => window.__fold.game.state));
+      await P.waitForFunction((b) => JSON.stringify(window.__fold.game.state) !== b && !window.__fold.live().auto, before, { polling: 'raf', timeout: 60000 });
+      log.push(`wait at ${m.at}${m.ride ? ' (a ride)' : ''} at ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      assert.equal(await g(() => window.__fold.cell()), m.to, 'after the wait the player stands where the solver said');
+      continue;
+    }
     await walkTo(P, m.at);
     // the handle Q and E turn is the one the camera faces: look round by the mouse when another one in reach is nearer the view
     const want = m.action.handle;
@@ -491,6 +890,8 @@ await page.close();
         dragged = 0;
       }
     }
+    // (a handle is not turned while the clock is turning its groups: the key waits for it to stop)
+    await P.waitForFunction(() => !window.__fold.live().auto, null, { polling: 'raf', timeout: 30000 });
     assert.equal(await g(() => window.__fold.live().target), want, `facing the handle ${want} at ${m.at}`);
     await P.keyboard.press(m.action.dir > 0 ? 'KeyE' : 'KeyQ');
     await P.waitForFunction(() => !!window.__fold.live().turn, null, { polling: 'raf', timeout: 10000 });
@@ -508,10 +909,17 @@ await page.close();
   const mode = await g(() => window.__fold.mode());
   const total = (Date.now() - started) / 1000;
   assert.ok(mode === 'finale' || mode === 'clear', `the prototype is solved by keys alone (mode ${mode})`);
-  assert.equal(cleared, 2, 'both sections cleared');
-  const results = await g(() => window.__fold.game.results.map((r) => [r.name, r.actions, r.optimal]));
+  assert.equal(cleared, 3, 'all three sections cleared');
+  assert.equal(await g(() => window.__fold.game.telemetry.queue.filter((e) => e.type === 'respawn').length), 0, 'and nobody was tipped off on the way');
+  const results = await g(() => window.__fold.game.results.map((r) => [r.name, r.actions, r.optimal, r.sec, r.best]));
   for (const r of results) assert.equal(r[1], r[2], `${r[0]}: solved in the optimal ${r[2]} actions`);
-  console.log(`solve: the prototype solved by real input in ${total.toFixed(1)} s (${log.join('; ')})`);
+  // each clear showed its time and the best (the first time is the best), and the best is kept
+  assert.equal(laps.length, 3);
+  laps.forEach((card, i) => assert.match(card, /\d:\d\d\.\d.*ベスト（初めて）/, `the card of section ${i + 1} shows its time and best (${card})`));
+  for (const r of results) assert.ok(r[3] > 0 && r[4] === r[3], `${r[0]}: a time of play, and it is the best (${r[3]} s)`);
+  const kept = await g(() => JSON.parse(localStorage.getItem('fold-city:best')));
+  assert.deepEqual(Object.keys(kept).sort(), ['proto/p_clock', 'proto/p_ferry', 'proto/p_threads']);
+  console.log(`solve: the prototype solved by real input in ${total.toFixed(1)} s (${log.join('; ')}); times ${results.map((r) => `${r[0]} ${r[3].toFixed(1)} s`).join(', ')}`);
   await P.close();
 }
 

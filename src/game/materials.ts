@@ -17,6 +17,8 @@ export interface Materials {
   glow: THREE.MeshBasicMaterial;
   glowSoft: THREE.MeshBasicMaterial;
   lamp: THREE.MeshBasicMaterial;
+  /** The flash on what blocked a handle step in play (World.flashBlockers). */
+  blockedFlash: THREE.MeshBasicMaterial;
   accent: THREE.Color;
 }
 
@@ -37,6 +39,10 @@ export function createMaterials(accentHex: string): Materials {
     glow: new THREE.MeshBasicMaterial({ color: hdr(accent, 3.4) }),
     glowSoft: new THREE.MeshBasicMaterial({ color: hdr(accent, 1.5), transparent: true, opacity: 0.5, depthWrite: false }),
     lamp: new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd9a0').multiplyScalar(3) }),
+    blockedFlash: new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ff6a2a').multiplyScalar(2.5), transparent: true, opacity: 0.45, depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
     accent,
   };
 }

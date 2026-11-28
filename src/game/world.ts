@@ -3,8 +3,9 @@
 import * as THREE from 'three';
 import type { CompiledStage, WalkMap } from '../core/compile.ts';
 import { CELL, DIRS, SIDES, cellFloor, cellKey, type Mat3, type Side, type Vec3 } from '../core/math.ts';
-import type { Action, CubeFace, Id, PuzzleState, StepAction } from '../core/types.ts';
+import type { Action, CubeFace, Id, PlayerAction, PuzzleState, StepAction } from '../core/types.ts';
 import type { DirName } from '../core/math.ts';
+import { motionEase } from './clockwork.ts';
 import { Dust } from './dust.ts';
 import { exitMarks, exitPad, exitPlacements } from './exitMarker.ts';
 import { Shake, feelOf, foldCurve, foldSeconds, jointsOf, settleCurve, settleSeconds, STOP_AT, type Feel, type Joints } from './foldFeel.ts';
@@ -29,6 +30,8 @@ const TETHER_GLOW = { alone: 0.45, joined: 3.4 };
 const HANDLE_GLOW = { rest: 1.6, target: 4.6 };
 /** How fast the lights follow what they are told (per second), and how fast a handle's glyph turns (radians per second). */
 const GLOW_RATE = 12;
+/** v0.5 clockwork: the clock face around a group's pivot (a gilt ring on the floor and, inside it, the cyan arc that drains while the group rests), in metres. */
+const CLOCK_FACE = { radius: 1.5, tube: 0.045, arcIn: 1.12, arcOut: 1.34, lift: 0.07, arcLift: 0.06, segments: 72, glow: 3.2, refill: 9 };
 const HANDLE_SPIN = 0.7;
 
 /** `glass` is the console's own copy of M_console_glass once the kit is in (its cyan light is driven per console). */
@@ -166,6 +169,12 @@ interface Preview {
   blockers: string[];
 }
 
+/** The groups of a clock's tick while they turn: where each began and how far it goes, and the state they end in. */
+interface AutoRun { turns: { pivot: THREE.Object3D; qStart: THREE.Quaternion; axis: THREE.Vector3; angle: number }[]; target: PuzzleState }
+
+/** The face of one clockwork group: its gilt ring, the arc inside it, and how full the arc is shown (it refills quickly when a rest begins). */
+interface ClockFace { group: THREE.Group; arc: THREE.Mesh; material: THREE.MeshBasicMaterial; shown: number }
+
 /** The mark of one section's exit: its kit meshes (own glass, so it can breathe), and its light state. */
 interface ExitMarker { section: Id; cell: string; at: THREE.Vector3; group: THREE.Group; glass: THREE.MeshStandardMaterial | null; pad: THREE.MeshBasicMaterial; flare: number }
 
@@ -186,6 +195,13 @@ export class World {
   private glows: { mesh: THREE.Mesh; life: number; max: number }[] = [];
   private pulses: { mesh: THREE.Mesh; t: number }[] = [];
   private anim: Anim | null = null;
+  /**
+   * v0.5 clockwork: the groups of a section's clock on the move, and the faces of the clocks. The clock's turn has a slot of its
+   * own, not `anim`: `animating` holds back Fold Mode's keys and drag, and the clock runs through Fold Mode.
+   */
+  private auto: AutoRun | null = null;
+  private readonly faces = new Map<Id, ClockFace>();
+  private readonly turnQ = new THREE.Quaternion();
   /** The group a pointer is turning, about which axis, and the pose it was in when it was taken hold of (see beginDrag). */
   private drag: {
     group: Id; pivot: THREE.Object3D; base: THREE.Quaternion; axis: THREE.Vector3;
@@ -308,6 +324,7 @@ export class World {
       this.root.add(node);
     }
     this.root.add(this.rails, this.overlay, this.previewRoot, this.dust.group, this.handle.group, this.previewThread.mesh, this.handThread.mesh, this.handleLine.mesh);
+    this.buildClockFaces();
     this.setState(this.state, false);
   }
 
@@ -646,6 +663,111 @@ export class World {
     });
   }
 
+  // ---- v0.5 clockwork: the groups of a section's clock turn together, on the game's clock (game.ts drives it) ----
+
+  /** True while a clock's tick is turning its groups. */
+  get autoMoving(): boolean {
+    return this.auto !== null;
+  }
+
+  /**
+   * A tick of the clock begins: every group the wait turns (`motionsOf`) is ready to be driven by `driveAuto`. As for a handle's
+   * turn, the parapets are laid on `live` (movement.ts railsWhileMoving), the sills and crowns of the moving groups are put away, and
+   * the threads that end on a moving group go dark until it has stopped. Nothing else of the world is touched: the plates stay,
+   * and `anim` stays free (Fold Mode's keys and drag wait for it, and the clock runs through Fold Mode).
+   */
+  beginAuto(a: PlayerAction, live: WalkMap) {
+    if (this.auto || this.anim) return;
+    const motions = this.cs.motionsOf(this.state, a);
+    const groups = new Set(motions.map((m) => m.group));
+    const moving = new Set(this.cs.modules.filter((m) => !!m.group && groups.has(m.group)).map((m) => m.id));
+    this.buildRails(live, moving);
+    for (const c of this.crowns) if (groups.has(c.group)) c.node.visible = false;
+    for (const c of this.sills) if (c.group && groups.has(c.group)) c.node.visible = false;
+    this.joined = new Set(this.cs.walkMap(this.state).links.filter((l) => !moving.has(l.a) && !moving.has(l.b)).flatMap((l) => [l.a, l.b]));
+    this.auto = {
+      turns: motions.map((m) => {
+        const pivot = this.pivots.get(m.group)!;
+        return { pivot, qStart: pivot.quaternion.clone(), axis: AXIS[m.axis], angle: (m.quarters * Math.PI) / 2 };
+      }),
+      target: this.cs.apply(this.state, a),
+    };
+  }
+
+  /** Put the groups of the tick `k` (0 to 1) of the way round: an ease in and out, over exactly the time the clock gives the motion. */
+  driveAuto(k: number) {
+    const a = this.auto;
+    if (!a) return;
+    const e = motionEase(k);
+    for (const t of a.turns) t.pivot.quaternion.copy(t.qStart).premultiply(this.turnQ.setFromAxisAngle(t.axis, t.angle * e));
+  }
+
+  /** The tick is over: the groups are in the state it reaches (no flash of new edges: a clock's tick is not the player's find). */
+  endAuto() {
+    const a = this.auto;
+    if (!a) return;
+    this.auto = null;
+    this.setState(a.target);
+  }
+
+  /** Drop a tick at once: the groups are back in the state the game has (a reset, a teleport of the debug hooks). */
+  abortAuto() {
+    if (!this.auto) return;
+    this.auto = null;
+    this.setState(this.state);
+  }
+
+  /**
+   * The clock faces: a gilt ring on the floor round the pivot of each clockwork group, and inside it a cyan arc that drains as the
+   * group's rest runs out (and is empty while it turns). Only the faces of `active.groups` (the clock of the section being played) show
+   * an arc; `fill` is 0 to 1; `imminent` makes the arc flicker over its last moments (not with reduceMotion).
+   */
+  updateClockFaces(dt: number, active: { groups: readonly Id[]; fill: number; imminent: boolean } | null) {
+    for (const [id, f] of this.faces) {
+      const on = !!active && active.groups.includes(id);
+      const target = on ? active.fill : 0;
+      if (target > f.shown) f.shown = target - f.shown < 0.004 ? target : f.shown + (target - f.shown) * (1 - Math.exp(-dt * CLOCK_FACE.refill));
+      else f.shown = target;
+      const n = Math.ceil(f.shown * CLOCK_FACE.segments - 1e-6);
+      f.arc.visible = on && n > 0;
+      f.arc.geometry.setDrawRange(0, n * 6);
+      const flicker = on && active.imminent && !this.calm ? 0.75 + 0.35 * Math.sin(this.time * 34) : 1;
+      f.material.color.copy(this.M.accent).multiplyScalar(CLOCK_FACE.glow * flicker);
+    }
+  }
+
+  /** How full the arc of a clockwork group's face is shown now (0 to 1): for the tests. */
+  clockFaceFill(group: Id): number {
+    const f = this.faces.get(group);
+    return f && f.arc.visible ? f.shown : 0;
+  }
+
+  private buildClockFaces() {
+    for (const g of this.cs.stage.groups) {
+      if (g.kind !== 'states' || !g.auto) continue;
+      const first = this.cs.modules.find((m) => m.group === g.id);
+      const floorY = first ? cellFloor(first.at)[1] : g.pivot[1];
+      const node = new THREE.Group();
+      node.name = `clock-face:${g.id}`;
+      node.position.set(g.pivot[0], floorY + CLOCK_FACE.lift, g.pivot[2]);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(CLOCK_FACE.radius, CLOCK_FACE.tube, 6, 72), this.M.brass);
+      ring.rotation.x = Math.PI / 2;
+      const material = this.M.glow.clone();
+      material.side = THREE.DoubleSide;
+      material.transparent = true; // (drawn after the opaque pass, on top of the paving: an opaque flat arc without depth writes is painted over by the floor drawn after it)
+      material.depthWrite = false;
+      const arc = new THREE.Mesh(new THREE.RingGeometry(CLOCK_FACE.arcIn, CLOCK_FACE.arcOut, CLOCK_FACE.segments, 1, Math.PI / 2, Math.PI * 2), material);
+      arc.rotation.x = -Math.PI / 2;
+      arc.position.y = CLOCK_FACE.arcLift; // (over the paving, and over the ring's middle: a flat arc level with the paving is lost in it)
+      arc.visible = false;
+      arc.frustumCulled = false;
+      arc.renderOrder = 3;
+      node.add(ring, arc);
+      this.root.add(node);
+      this.faces.set(g.id, { group: node, arc, material, shown: 0 });
+    }
+  }
+
   /**
    * The kit has loaded: build what the player sees from it: the slabs of the `tile`, `bridge` and `tower` modules, the
    * piers, the lamps, the set pieces of the puzzles (path cube, plates, mural, tower, gate), the consoles and the
@@ -934,6 +1056,7 @@ export class World {
    */
   resetForShot(state: PuzzleState) {
     this.anim = null;
+    this.auto = null;
     this.drag = null;
     this.handle.show(false);
     this.endWarmUp();

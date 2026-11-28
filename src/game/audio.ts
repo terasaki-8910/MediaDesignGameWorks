@@ -157,6 +157,21 @@ export class Sound {
     this.tone(660, Math.min(0.3, len), 'sine', gentle ? 0.02 : 0.05, 0, 990);
   }
 
+  /**
+   * The clockwork's cue, a short beat before each motion: a soft, dry tick (a high blip over a small knock). It is sound, not
+   * movement: reduceMotion keeps it.
+   */
+  tick() {
+    this.tone(1568, 0.07, 'triangle', 0.05);
+    this.tone(196, 0.06, 'sine', 0.05);
+  }
+
+  /** Tipped off a turning platform: a short fall of pitch, soft, and a thin low tone under it (nothing under reduceMotion but the first). */
+  fall(gentle = false) {
+    this.tone(392, 0.42, 'sine', gentle ? 0.035 : 0.06, 0, 98);
+    if (!gentle) this.tone(98, 0.38, 'triangle', 0.05, 0.04, 55);
+  }
+
   /** Coming down from a swing: a soft knock of a foot on stone. */
   land(gentle = false) {
     const k = gentle ? 0.5 : 1;
