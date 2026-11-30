@@ -30,6 +30,7 @@ import {
   cellsApart, chainSteps, handleKeyDir, handlesInReach, landingPoint, linkSteps, pickLinkStep, railsWhileMoving, targetHandle, walkWhileMoving, type LinkStep,
 } from './movement.ts';
 import { Player, cloakAvatar, type Avatar } from './player.ts';
+import { areaOf, areaUrl, continueArea, loadProgress, markCleared, nextArea } from './progress.ts';
 import { FrameProbe, PLANS, isQualitySetting, stepDownFor, type Quality } from './quality.ts';
 import { DEFAULT_STAGE_ID, sectionTunables } from './stageSelect.ts';
 import { Stepper } from './stepper.ts';
@@ -43,7 +44,13 @@ import { litTiles, reachChange, type LitTile } from './reach.ts';
 import { World } from './world.ts';
 
 export interface Revision { revision: number; updated: string; recent: { date: string; summary: string }[] }
-export interface GameData { stage: StageFile; tunables: Tunables; revision: Revision; build: string }
+/**
+ * Where the stage stands among the areas (progress.ts): the id it was picked by, the `from` parameter of the URL (null: the title
+ * is the way in; an area's id or 'title': an arrival from there) and the ids of the stages the game can play. Without it the
+ * stage leads nowhere and the title offers no way on.
+ */
+export interface AreaContext { id: string; from: string | null; available: ReadonlySet<string> }
+export interface GameData { stage: StageFile; tunables: Tunables; revision: Revision; build: string; area?: AreaContext }
 /**
  * `demo` plays the game by itself; `capture` leaves the clock to the caller (see advance());
  * `shots` is the review mode (shots.ts): fixed scenes, no telemetry, no adaptive resolution.
@@ -447,15 +454,26 @@ export class Game {
     return { start: this.time, elapsed: 0, actions: 0, hints: 0, resets: 0, hintTier: 0, lastProgress: this.time, optimal: 0, remaining: 0, hintStale: false };
   }
 
+  /** The id the stage was picked by (the name of its file): what `?stage=` says, and what the progress is kept under. */
+  private get areaId(): string {
+    return this.data.area?.id ?? this.cs.stage.stageId;
+  }
+
   private showTitle() {
     this.mode = 'title';
     const r = this.data.revision;
+    // coming from another area, the title gives way to that area's card; the way in from the title offers to go on where the player stopped
+    const card = this.data.area?.from != null && !this.shots ? areaOf(this.areaId) : undefined;
+    const found = card || this.shots ? null : continueArea(loadProgress(), this.data.area?.available ?? new Set());
+    const more = found && found.id !== this.areaId ? found : null; // (no way on to the area already on screen)
     this.hud.title({
       revision: r.revision,
       updated: r.updated,
       recent: r.recent,
       consent: this.settings.telemetry,
       ready: this.ready,
+      area: card && { name: card.name, sub: card.sub },
+      next: more ? { label: `続きから：${more.name}`, onSelect: () => location.assign(areaUrl(more.id, 'title', location.href)) } : undefined,
       onConsent: (v) => this.applySettings({ ...this.settings, telemetry: v }),
       onStart: () => this.mode === 'title' && this.ready && this.begin(),
       onSettings: () =>
@@ -1841,6 +1859,8 @@ export class Game {
   private startFinale() {
     this.mode = 'finale';
     this.finaleClock = 0;
+    // the area is cleared the moment its gate opens: a player who closes the page during the finale keeps the way on
+    if (!this.shots && !this.director) markCleared(this.areaId);
     this.showIntro = null;
     this.endEstablish(true);
     const gate = new THREE.Vector3(...cellFloor(this.cs.stage.goal.at));
@@ -1858,6 +1878,7 @@ export class Game {
     this.mode = 'clear';
     if (this.director) return; // the demo ends on the city, not on the feedback form
     document.exitPointerLock?.();
+    const to = nextArea(this.areaId, this.data.area?.available ?? new Set());
     this.hud.clear(
       { totalSec: this.time - this.gameStart, sections: this.results },
       (fb) => {
@@ -1867,12 +1888,22 @@ export class Game {
       },
       () => location.reload(),
       `${this.clearName} 踏破`,
+      to ? {
+        label: `${to.name}へ進む`,
+        onNext: (fb, sent) => {
+          // what was filled in but not sent is sent now: leaving is the end of this form
+          if (!sent && (fb.fun !== undefined || fb.difficulty !== undefined || fb.clarity !== undefined || fb.text)) this.telemetry.log({ type: 'feedback', ...fb });
+          this.telemetry.log({ type: 'session_end', reason: 'next', section: this.section.id, cell: this.player.cell });
+          this.telemetry.flush(true); // (the page is about to be left: a beacon, not a request that the navigation would cancel)
+          location.assign(areaUrl(to.id, this.areaId, location.href));
+        },
+      } : undefined,
     );
   }
 
-  /** What the stage is called on the clear screen and in the finale: the first area for the first stage, else the stage's own title. */
+  /** What the stage is called on the clear screen and in the finale: its area's name, else the stage's own title. */
   private get clearName(): string {
-    return this.defaultStage ? '第一区画' : this.cs.stage.title.ja;
+    return areaOf(this.areaId)?.name ?? this.cs.stage.title.ja;
   }
 
   private openPause() {
