@@ -2,8 +2,10 @@
 // and the map tool (tools/open/mapshot.ts --routes) both import them, so the route that is drawn is the route that is proved.
 // Coordinates are for the level in src/open/levels/area3.ts; every route is deterministic.
 import type { RouteStep } from '../../src/open/bot.ts';
+import type { V3 } from '../../src/open/types.ts';
 import type { OpenWorld } from '../../src/open/world.ts';
 import type { PlayerState } from '../../src/open/physics.ts';
+import { SPIRE, SPIRE_DIR, SPIRE_SIDES, spireHeights, spireRect } from '../../src/open/levels/area3.ts';
 import type { MapRoute } from './mapshot.ts';
 
 // --- from the spawn to the hub ----------------------------------------------------------------------------------------------
@@ -17,7 +19,7 @@ export const toHub: RouteStep[] = [
 
 // --- NW: the fold workshop, from the plaza's NW corner to the keystone k_nw ---------------------------------------------------
 
-/** D is lowered from the yard, T is turned twice to face the tower, S is opened from L1, A is ridden. `skip` leaves a fold out. */
+/** D is lowered from the yard, T is turned twice to face the tower, S is opened from L1, A is ridden, then the keep is climbed. `skip` leaves a fold out. */
 export function nwRoute(skip: { d?: boolean; t?: boolean; s?: boolean; a?: boolean } = {}): RouteStep[] {
   const steps: RouteStep[] = [];
   // the plaza's NW corner, west along the first bridge, north along the second, into the yard
@@ -45,24 +47,45 @@ export function nwRoute(skip: { d?: boolean; t?: boolean; s?: boolean; a?: boole
   // S: its handle is on L1 (open it now, or come back down for it)
   steps.push({ kind: 'go', to: [-91.8, 12, -45.5], tol: 0.4, stop: true });
   if (!skip.s) steps.push({ kind: 'turn', dir: 1 });
-  // three jump + mantle steps of 3 m, then the arm pillar
-  steps.push({ kind: 'go', to: [-93.3, 12, -49.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 15, -51.5] });
-  steps.push({ kind: 'go', to: [-93.3, 15, -52.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 18, -54.5] });
-  steps.push({ kind: 'go', to: [-93.3, 18, -55.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 21, -57.5] });
-  steps.push({ kind: 'go', to: [-93.3, 21, -58.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 24, -60.5] });
-  // A: step onto the arm, ride a quarter turn north, walk to L2
-  steps.push({ kind: 'go', to: [-91.6, 24.4, -62], tol: 0.4, stop: true });
+  // west along the south band: three jump + mantle blocks of 3 m, then the arm pillar P
+  steps.push({ kind: 'go', to: [-96.0, 12, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.4, 15, -44] });
+  steps.push({ kind: 'go', to: [-98.0, 15, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-99.4, 18, -44] });
+  steps.push({ kind: 'go', to: [-100.0, 18, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-101.4, 21, -44] });
+  steps.push({ kind: 'go', to: [-102.0, 21, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-103.4, 24, -44] });
+  // A: step onto the arm's root (it points west), ride a quarter turn north, walk to L2
+  steps.push({ kind: 'go', to: [-106.6, 24.4, -44], tol: 0.4, stop: true });
   if (!skip.a) steps.push({ kind: 'turn', dir: 1 });
-  steps.push({ kind: 'go', to: [-93.3, 24.4, -72], tol: 0.8 });
-  steps.push({ kind: 'go', to: [-94.5, 24, -77], tol: 0.6 });
-  // the stair: 54 steps up the tower face, then west onto the tower top and the keystone
-  steps.push({ kind: 'go', to: [-94.8, 48, -106.3], tol: 0.4, timeout: 60 });
-  steps.push({ kind: 'go', to: [-98, 48, -106.3], tol: 0.5 });
-  steps.push({ kind: 'go', to: [-99, 48, -100], tol: 0.5 });
+  steps.push({ kind: 'go', to: [-105.4, 24.4, -54], tol: 0.8 });
+  steps.push({ kind: 'go', to: [-105.0, 24, -58], tol: 0.6 });
+  // through the door (S), into the keep's courtyard
+  steps.push({ kind: 'go', to: [-100.8, 24, -57.2], tol: 0.5 });
+  steps.push({ kind: 'go', to: [-92.9, 24, -58.0], tol: 0.25, stop: true });
+  // the columns up the east wall going south: 27, 30, 33, 36
+  steps.push({ kind: 'jump', toward: [-91.4, 27, -58.0] });
+  steps.push({ kind: 'go', to: [-91.4, 27, -55.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 30, -54.5] });
+  steps.push({ kind: 'go', to: [-91.4, 30, -53.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 33, -52.5] });
+  steps.push({ kind: 'go', to: [-91.4, 33, -51.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 36, -50.5] });
+  // west along the south wall: 39, 42
+  steps.push({ kind: 'go', to: [-92.0, 36, -50.4], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-93.4, 39, -50.4] });
+  steps.push({ kind: 'go', to: [-94.0, 39, -50.4], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-95.4, 42, -50.4] });
+  // the narrow ledge north along the west wall, then a sprint over the 6 m gap
+  steps.push({ kind: 'go', to: [-99.5, 42, -51.0], tol: 0.4, stop: true });
+  steps.push({ kind: 'jump', toward: [-99.5, 42, -62.2], sprint: true, coyote: 2, timeout: 6 });
+  // the last column (45) against the north wall, and the wall-walk (48)
+  steps.push({ kind: 'go', to: [-99.9, 42, -62.2], tol: 0.3, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.6, 45, -62.2] });
+  steps.push({ kind: 'go', to: [-97.6, 45, -62.6], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.6, 48, -64.2] });
+  steps.push({ kind: 'go', to: [-89.4, 48, -64], tol: 0.5 });
   steps.push({ kind: 'expect', objective: 'k_nw' });
   return steps;
 }
@@ -233,6 +256,101 @@ export const fallTrail: RouteStep[] = [
   { kind: 'go', to: [1, 7.2, 40], tol: 0.5 },
 ];
 
+// --- the spire: from the plaza to the goal, with the four keystones given ------------------------------------------------------------
+
+/** The feet of a point of the helix: side `side`, along-the-way `t` (-8..8), across the ring `w` (5..8), height `y`. */
+export function spirePoint(side: number, t: number, w: number, y: number): V3 {
+  const r = spireRect(side, t, t, w, w);
+  return [r.x0, y, r.z0];
+}
+
+/** How far along its side (t) the player is: the position projected on the way up. */
+export const spireT = (side: number, p: PlayerState): number => p.feet[0] * SPIRE_DIR[side % 4][0] + p.feet[2] * SPIRE_DIR[side % 4][1];
+
+/** Where the player stands to turn the first flight down: on the plaza, 1 m from the handle. */
+export const SPIRE_HANDLE_AT: V3 = [-9.5, 6, 10.6];
+
+/** The release of the swing of each side: the player has passed this t on the way across the 10 m gap. */
+export const SPIRE_SWING_RELEASE = 1.5;
+
+/** One side of the helix, from the corner it starts at (its centre) to the centre of the corner it ends at. */
+export function spireSide(s: number): RouteStep[] {
+  const sec = SPIRE_SIDES[s];
+  const side = s % 4;
+  const hs = spireHeights();
+  const before = s === 0 ? SPIRE.plaza : hs[s - 1];
+  const after = hs[s];
+  const pt = (t: number, w: number, y: number): V3 => spirePoint(side, t, w, y);
+  const mid = SPIRE.lo + 1.5;
+  switch (sec) {
+    case 'p':
+      return [
+        { kind: 'go', to: pt(1, mid, after), tol: 0.5, timeout: 40 },
+        { kind: 'go', to: pt(6.5, mid, after), tol: 0.8 },
+      ];
+    case 'W':
+      return [
+        { kind: 'go', to: pt(0.3, mid, after), tol: 0.4, timeout: 40 },
+        { kind: 'jump', toward: pt(6.5, mid, after), coyote: 2 },
+        { kind: 'go', to: pt(6.5, mid, after), tol: 0.8 },
+      ];
+    case 'S': {
+      const narrow = SPIRE.lo + SPIRE.narrow / 2;
+      return [
+        { kind: 'go', to: pt(-5.6, narrow, before), tol: 0.3 },
+        { kind: 'jump', toward: pt(4.5, narrow, before), sprint: true, coyote: 2 },
+        { kind: 'go', to: pt(6.5, mid, after), tol: 0.8 },
+      ];
+    }
+    case 'K':
+      return [
+        { kind: 'go', to: pt(-5.6, mid, before), tol: 0.5 },
+        { kind: 'waitFor', label: 'the shuttle docks at the first corner', until: (w) => { const c = w.clockInfo('g_k'); return c.state === 0 && !c.moving && c.dwellLeftMs > 1200; } },
+        { kind: 'go', to: pt(-5 + SPIRE.dock + SPIRE.shuttle / 2, mid, before), tol: 0.5 },
+        { kind: 'waitFor', label: 'the shuttle docks at the last corner', until: (w) => { const c = w.clockInfo('g_k'); return c.state === 1 && !c.moving; } },
+        { kind: 'go', to: pt(6.5, mid, after), tol: 0.8 },
+      ];
+    case 'X':
+      return [
+        { kind: 'go', to: pt(-5.6, mid, before), tol: 0.3, stop: true },
+        { kind: 'swing', anchor: `a_sp${s === 6 ? 1 : 2}`, toward: pt(6.5, mid, before), release: (_w: OpenWorld, p: PlayerState) => spireT(side, p) >= SPIRE_SWING_RELEASE },
+        { kind: 'go', to: pt(6.5, mid, after), tol: 0.8 },
+      ];
+  }
+}
+
+/** From the plaza: the handle, the folded flight lowered, 20 sides, the zip onto the crown, the goal. `upTo` stops after that many sides (for the maps and tests). */
+export function spireRoute(upTo = SPIRE_SIDES.length, withCrane = false): RouteStep[] {
+  const steps: RouteStep[] = [
+    { kind: 'go', to: SPIRE_HANDLE_AT, tol: 0.4, stop: true },
+    { kind: 'turn', dir: -1 },
+    // the first flight: its foot at the plaza, its top 4.5 m up, and the landing to the first corner
+    { kind: 'go', to: spirePoint(0, -8.8, SPIRE.lo + 1.5, SPIRE.plaza), tol: 0.5 },
+    { kind: 'go', to: spirePoint(0, -2.5, SPIRE.lo + 1.5, spireHeights()[0]), tol: 0.5, timeout: 40 },
+    { kind: 'go', to: spirePoint(0, 6.5, SPIRE.lo + 1.5, spireHeights()[0]), tol: 0.8 },
+  ];
+  for (let s = 1; s < Math.min(upTo, SPIRE_SIDES.length); s++) {
+    steps.push(...spireSide(s));
+    // the crane on the outrigger of side 8: back along the landing from its corner, jump + mantle onto the shelf, down again and on
+    if (withCrane && s === 8) steps.push(...craneSpire, { kind: 'go', to: spirePoint(0, 6.5, SPIRE.lo + 1.5, spireHeights()[8]), tol: 0.8 });
+  }
+  if (upTo >= SPIRE_SIDES.length) {
+    // the last landing's balcony, the zip-mantle onto the crown, and across it to the gate
+    steps.push({ kind: 'go', to: [-6.5, 78, 9.0], tol: 0.5, stop: true });
+    steps.push({ kind: 'zip', anchor: 'a_crown' });
+    steps.push({ kind: 'go', to: [0, 85, 0.5], tol: 0.6 });
+    steps.push({ kind: 'waitFor', label: 'the goal', until: (w) => w.goalReached, timeout: 10 });
+  }
+  return steps;
+}
+
+/** From the landing of side 8 (a plain side, 37.5): jump + mantle onto the outrigger (3 m up) and take the crane. */
+export const craneSpire: RouteStep[] = [
+  { kind: 'go', to: [3.25, 37.5, 7.0], tol: 0.3, stop: true },
+  { kind: 'jump', toward: [3.25, 40.5, 5.8] },
+  { kind: 'expect', objective: 'c_spire' },
+];
+
 /** The routes the map tool draws: the way in, then each quarter from its corner of the plaza. */
 export const routes: MapRoute[] = [
   { id: 'spawn to hub', steps: toHub, maxSeconds: 30 },
@@ -246,5 +364,7 @@ export const routes: MapRoute[] = [
   { id: 'crane under the lamp', steps: craneBalcony, start: [67.5, 16, 56], maxSeconds: 30 },
   { id: 'fall from roof 1, back up', steps: fallSE, start: [39, 8, 52], maxSeconds: 60 },
   { id: 'fall from the trail, back up', steps: fallTrail, start: [-18, 8.8, 58.5], maxSeconds: 60 },
+  { id: 'spire to the goal', steps: spireRoute(), start: [0, 6, 22], maxSeconds: 400, keystones: 4 },
+  { id: 'crane on the outrigger', steps: craneSpire, start: [0.5, 37.5, 7.5], maxSeconds: 30, keystones: 4 },
 ];
 

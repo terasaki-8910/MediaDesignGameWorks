@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runRoute, type RouteStep } from '../../src/open/bot.ts';
+import { giveKeystones, levelWithKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
 import { checkLevel } from '../../src/open/check.ts';
 import { AREA3_KEYSTONES, area3 } from '../../src/open/levels/area3.ts';
 import type { BoxDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld, turnPoseBoxes } from '../../src/open/world.ts';
 import { Sim } from './helpers.ts';
-import { bothKeystones, craneArch, craneBalcony, craneChimney, craneNW, craneUnder, fallSE, fallTrail, nwRoute, seRoute, toHub } from '../../tools/open/area3-routes.ts';
+import { bothKeystones, craneArch, craneBalcony, craneChimney, craneNW, craneSpire, craneUnder, fallSE, fallTrail, nwRoute, seRoute, toHub } from '../../tools/open/area3-routes.ts';
 
 const box = (id: string): BoxDef => {
   const b = area3.boxes.find((x) => x.id === id);
@@ -27,8 +27,9 @@ test('checkLevel(area3) is clean (all four keystones planned, two present)', () 
   assert.deepEqual(checkLevel(area3, { keystones: AREA3_KEYSTONES }), []);
   // without the plan the check refuses, and says why (so the option cannot hide a real problem)
   const bare = checkLevel(area3);
-  assert.deepEqual(bare.map((p) => p.rule), ['ref']);
-  assert.match(bare[0].message, /goal requires 4 keystones; the level has 2/);
+  assert.ok(bare.length > 0 && bare.every((p) => p.rule === 'ref'), 'only the references to the missing keystones');
+  assert.ok(bare.some((p) => /goal requires 4 keystones; the level has 2/.test(p.message)));
+  assert.ok(bare.some((p) => /handle h_sp requires 4 keystones; the level has 2/.test(p.message)), 'the spire handle and its rings need the four too');
 });
 
 test('the fixed landmarks are where the design puts them', (t) => {
@@ -44,15 +45,14 @@ test('the fixed landmarks are where the design puts them', (t) => {
   // the spawn faces the spire (north, -z) from 80 m south of it
   assert.equal(area3.spawn.yaw, 0);
   // the tops the design names
-  const tops: Record<string, number> = { se_r1: 8, se_r2: 10.5, se_r3: 13, se_r4: 16, se_r5: 18, se_r6: 21, se_dome: 26, se_drum: 34, se_lantern: 40, nw_l1: 12, nw_p: 24, nw_l2: 24, nw_tower: 48 };
+  const tops: Record<string, number> = { se_r1: 8, se_r2: 10.5, se_r3: 13, se_r4: 16, se_r5: 18, se_r6: 21, se_dome: 26, se_drum: 34, se_lantern: 40, nw_l1: 12, nw_p: 24, nw_l2: 24, nw_base: 24, nw_kw_n: 48 };
   for (const [id, top] of Object.entries(tops)) assert.equal(box(id).max[1], top, id);
   t.diagnostic(`${area3.boxes.length} boxes, ${area3.groups.length} groups, ${area3.handles.length} handles, ${area3.anchors.length} rings, ${area3.objectives.length} objectives`);
 });
 
-test('at most 500 boxes (the second run needs room)', (t) => {
-  assert.ok(area3.boxes.length <= 500, `${area3.boxes.length} boxes`);
-  assert.ok(area3.boxes.length <= 300, `${area3.boxes.length} boxes leave less than 200 for the SW and NE quarters and the spire's ascent`);
-  t.diagnostic(`box count: ${area3.boxes.length} of 500`);
+test('at most 450 boxes in these parts (the SW and NE quarters of the other run come on top)', (t) => {
+  assert.ok(area3.boxes.length <= 450, `${area3.boxes.length} boxes`);
+  t.diagnostic(`box count: ${area3.boxes.length} of 450 (${area3.boxes.filter((b) => b.id.startsWith('sp_')).length} in the spire's helix)`);
 });
 
 test('the footprint stays inside the background canyon: x -125..125, |z + 7.5| <= 100', () => {
@@ -98,7 +98,7 @@ test('everything stands on something: masses reach the city below, thin decks ge
 });
 
 test('stair risers are at most 0.45 m, climbs at most 1.4 m, and the shutter and the raised bridge are walls of 4 m or more', () => {
-  const families: [string, number][] = [['ab_', 10], ['nw_t_s', 15], ['nw_st_', 54], ['se_st_', 5]];
+  const families: [string, number][] = [['ab_', 10], ['nw_t_s', 15], ['se_st_', 5]];
   for (const [prefix, n] of families) {
     const steps = area3.boxes.filter((b) => b.id.startsWith(prefix));
     assert.equal(steps.length, n, prefix);
@@ -127,7 +127,7 @@ test('labels in both languages: handles, groups (with a label for every state), 
     }
   }
   for (const o of area3.objectives) both(o.label, `objective ${o.id}`);
-  for (const id of ['arr', 'plaza', 'spire', 'crown', 'nw_yard', 'nw_pe', 'nw_t', 'nw_l1', 'nw_p', 'nw_l2', 'nw_tower', 'nw_floor', 'se_r1', 'se_r2', 'se_r3', 'se_r4', 'se_r5', 'se_r6', 'se_dome', 'se_drum', 'se_lantern']) both(box(id).label, `box ${id}`);
+  for (const id of ['arr', 'plaza', 'spire', 'crown', 'nw_yard', 'nw_pe', 'nw_t', 'nw_l1', 'nw_p', 'nw_l2', 'nw_base', 'nw_kw_n', 'nw_floor', 'se_r1', 'se_r2', 'se_r3', 'se_r4', 'se_r5', 'se_r6', 'se_dome', 'se_drum', 'se_lantern']) both(box(id).label, `box ${id}`);
 });
 
 test('every ring has a one-line comment saying what it is for, and a short range only where the comment says why', () => {
@@ -138,8 +138,8 @@ test('every ring has a one-line comment saying what it is for, and a short range
     assert.match(src[at - 1].trim(), /^\/\/ .{20,}/, `ring ${a.id} has a comment on the line above it`);
     if (a.range !== undefined) assert.match(src.slice(Math.max(0, at - 3), at).join(' '), /range/i, `ring ${a.id} has its own range: the comment says why`);
   }
-  // none within 30 m of the crown (the spire's ascent comes in the second run), and none can climb the shaft
-  for (const a of area3.anchors) assert.ok(Math.hypot(a.at[0] - area3.goal.at[0], a.at[1] - area3.goal.at[1], a.at[2] - area3.goal.at[2]) > 30, `ring ${a.id} is more than 30 m from the crown`);
+  // none of the rings outside the spire is within 30 m of the crown (the spire's own are, and are checked in area3-spire.test.ts)
+  for (const a of area3.anchors.filter((x) => !/^a_(sp|crown)/.test(x.id))) assert.ok(Math.hypot(a.at[0] - area3.goal.at[0], a.at[1] - area3.goal.at[1], a.at[2] - area3.goal.at[2]) > 30, `ring ${a.id} is more than 30 m from the crown`);
 });
 
 test('landmarks: from the spawn the spire, its crown and both keystones are in sight (nothing blocks the line from the eye)', () => {
@@ -157,7 +157,7 @@ test('landmarks: from the spawn the spire, its crown and both keystones are in s
 });
 
 test('every fold can be undone: each handle turns its group back to where it was (the arm from the arm itself)', () => {
-  const stand = (id: string): V3 => ({ h_d: [-50.2, 6, -47.5], h_t: [-67, 6, -41.6], h_s: [-91.8, 12, -45.5], h_a: [-91.6, 24.4, -61.8] } as Record<string, V3>)[id];
+  const stand = (id: string): V3 => ({ h_d: [-50.2, 6, -47.5], h_t: [-67, 6, -41.6], h_s: [-91.8, 12, -45.5], h_a: [-106.6, 24.4, -44] } as Record<string, V3>)[id];
   const cases: [string, string, number[]][] = [
     // handle, group, the directions pressed (then the reverse of each, in reverse order)
     ['h_d', 'g_d', [1]],
@@ -178,7 +178,7 @@ test('every fold can be undone: each handle turns its group back to where it was
     // the arm is ridden: the player moves with it; walk back to the handle's side of the beam before undoing
     if (group === 'g_a') {
       assert.equal(s.world.groupIndex(group), 1, 'the arm points north');
-      s.p.feet = [-93.3, 24.4, -62.6];
+      s.p.feet = [-105.4, 24.4, -43.4];
       s.p.vel = [0, 0, 0];
       s.run(3);
     }
@@ -190,7 +190,7 @@ test('every fold can be undone: each handle turns its group back to where it was
 
 test('zip-mantle rings are mounted by the rule: 0.4 m below the ledge top, 0.6 m out from the face, face set; swing rings have no ledge to catch', () => {
   const faced = area3.anchors.filter((a) => a.face);
-  assert.deepEqual(faced.map((a) => a.id).sort(), ['a_arch', 'a_dome', 'a_drum'], 'the three zip-mantles of this run');
+  assert.deepEqual(faced.map((a) => a.id).sort(), ['a_arch', 'a_crown', 'a_dome', 'a_drum'], 'the zip-mantles: the arch, the dome, the drum and the crown');
   for (const a of faced) {
     const [fx, , fz] = a.face!;
     // the box whose top is 0.4 m above the ring and whose face (the side the ring is on) is 0.6 m from it
@@ -242,7 +242,7 @@ test('ring audit: the dome and drum rings are takeable only from their own roofs
   for (const id of takers.get('a_drum')!) assert.ok(drumAllowed(id), `the drum ring can be taken from ${id}`);
   assert.ok(takers.get('a_drum')!.has('se_dome'), 'and from the dome roof');
   // no ring is taken from anywhere in the NW workshop, nor from the spire
-  for (const a of area3.anchors) for (const id of takers.get(a.id)!) assert.ok(!id.startsWith('nw_') && id !== 'spire' && id !== 'crown', `ring ${a.id} can be taken from ${id}`);
+  for (const a of area3.anchors.filter((x) => !/^a_(sp|crown)/.test(x.id))) for (const id of takers.get(a.id)!) assert.ok(!id.startsWith('nw_') && !id.startsWith('sp_') && id !== 'spire' && id !== 'crown', `ring ${a.id} can be taken from ${id}`);
 });
 
 test('ring proximity: no ring within 30 m of the near side of a fold gate (D, A, S), except the whitelisted', () => {
@@ -253,9 +253,9 @@ test('ring proximity: no ring within 30 m of the near side of a fold gate (D, A,
     // the yard's west edge, along the hinge
     g_d: [[-52, 6, -54], [-52, 6, -44], [-52, 6, -34], [-46, 6, -44], [-40, 6, -44]],
     // the pillar's top, where the player stands before riding the arm
-    g_a: [[-93.3, 24, -62], [-93.3, 24, -59.5], [-93.3, 24, -64.5], [-91.5, 24.4, -62]],
-    // the terrace in front of the shutter
-    g_s: [[-94.5, 24, -77], [-94.5, 24, -75], [-91.5, 24, -77], [-91.5, 24, -75]],
+    g_a: [[-105.4, 24, -44], [-105.4, 24, -46.6], [-107.5, 24, -42], [-103, 24, -42], [-106.6, 24.4, -44]],
+    // the terrace in front of the door of the shutter
+    g_s: [[-105, 24, -58], [-105, 24, -62], [-107.5, 24, -58], [-107.5, 24, -63.5]],
   };
   const cands = new Map<string, number>();
   for (const [gate, pts] of Object.entries(near))
@@ -338,15 +338,19 @@ test('route: the folds are needed. NW without D, without T, without S or without
 // --- the cranes of this run -----------------------------------------------------------------------------------------------------------------------
 
 test('cranes: each is collected by a bot (from a nearby start), and the ledges have a way back out', (t) => {
-  const cases: { id: string; steps: RouteStep[]; start: V3; endsOn?: string }[] = [
+  const cases: { id: string; steps: RouteStep[]; start: V3; endsOn?: string; keystones?: number }[] = [
     { id: 'c_arch', steps: craneArch, start: [-2, 8.8, 58.5], endsOn: 'tw_lintel' },
     { id: 'c_under', steps: craneUnder, start: [0, 7.2, 40], endsOn: 'ab_07' },
     { id: 'c_nw', steps: craneNW, start: [-67, 6, -44], endsOn: 'nw_yard' },
     { id: 'c_chim', steps: craneChimney, start: [47, 10.5, 53], endsOn: 'se_chim' },
     { id: 'c_balc', steps: craneBalcony, start: [67.5, 16, 56], endsOn: 'se_r4' },
+    { id: 'c_spire', steps: craneSpire, start: [0.5, 37.5, 7.5], endsOn: 'sp_08_shelf', keystones: 4 },
   ];
   for (const c of cases) {
-    const r = runRoute(area3, c.steps, { maxSeconds: 120, start: c.start });
+    const lv = c.keystones ? levelWithKeystones(area3, c.keystones) : area3;
+    const world = new OpenWorld(lv);
+    if (c.keystones) giveKeystones(world, c.keystones);
+    const r = runRoute(lv, c.steps, { maxSeconds: 120, start: c.start, world });
     assert.equal(r.ok, true, `${c.id}: ${r.reason}`);
     assert.ok(r.collected.includes(c.id), `${c.id} is collected`);
     assert.equal(count(r.events, 'respawn'), 0, `${c.id}: no respawn`);

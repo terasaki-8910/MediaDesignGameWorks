@@ -53,6 +53,25 @@ export interface RouteResult {
   player: PlayerState;
 }
 
+/**
+ * The level with enough keystones for a test or a route that is given `n` of them: a level built in parts may have fewer keystone
+ * objectives than its goal asks for, and `OpenWorld.keystones` counts only the objectives that exist. The stand-ins (`k_stub_1`, ...) sit
+ * at the spawn's height far below the map, out of every route; a level that already has `n` keystones is returned as it is.
+ */
+export function levelWithKeystones(level: LevelDef, n: number): LevelDef {
+  const have = level.objectives.filter((o) => o.kind === 'keystone').length;
+  if (have >= n) return level;
+  const extra = Array.from({ length: n - have }, (_, i) => ({ id: `k_stub_${i + 1}`, kind: 'keystone' as const, at: [level.spawn.at[0], level.bounds.min[1] + 1, level.spawn.at[2]] as V3 }));
+  return { ...level, objectives: [...level.objectives, ...extra] };
+}
+
+/** Put `n` keystones of the world's level into `world.collected` (as if they had been taken). Returns the ids. */
+export function giveKeystones(world: OpenWorld, n: number): string[] {
+  const ids = world.level.objectives.filter((o) => o.kind === 'keystone').slice(0, n).map((o) => o.id);
+  for (const id of ids) world.collect(id);
+  return ids;
+}
+
 const DT = 1 / 60;
 
 interface Runner {

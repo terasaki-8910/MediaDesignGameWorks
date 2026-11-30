@@ -2,6 +2,7 @@
 // wall, posing a turn group, and the random-input soundness harness parameterised by level.
 import assert from 'node:assert/strict';
 import { pickAnchor } from '../../src/open/aim.ts';
+import { giveKeystones, levelWithKeystones } from '../../src/open/bot.ts';
 import { PlayerState, createPlayer, idleInput, overlapDepth, playerBox, stepPlayer, type PlayerInput } from '../../src/open/physics.ts';
 import type { LevelDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld } from '../../src/open/world.ts';
@@ -9,11 +10,11 @@ import { Sim } from './helpers.ts';
 
 export const DT = 1 / 60;
 
-/** A world with the turn group `group` stepped (by the handle's plus direction) until it rests at state index `index`. */
+/** A world with the turn group `group` stepped (by the handle, in the direction of `index`) until it rests at state index `index`. */
 export function posedWorld(level: LevelDef, group: string, index: number): OpenWorld {
   const w = new OpenWorld(level);
   for (let guard = 0; guard < 8 && w.groupIndex(group) !== index; guard++) {
-    const plan = w.planTurn(group, 1);
+    const plan = w.planTurn(group, w.groupIndex(group) < index ? 1 : -1);
     assert.ok(plan, `no step from state ${w.groupIndex(group)} of ${group}`);
     w.beginTurn(plan);
     for (let i = 0; i < 400 && w.isTurning(group); i++) w.step(DT);
@@ -125,9 +126,15 @@ export function describe(r: TrialResult): string {
 /**
  * A bot that tries to climb a wall: it runs at it along `dir`, starting `jumps` jumps, each pressed when the player is `lead` metres
  * from the point where it stops (or at once when `lead` is 0), holding the button for `hold` seconds, and keeps pushing into the wall.
+ * With `until` the attempt stops at the first moment it stands on a box for which `until(id)` holds.
  * Returns the highest feet y and the boxes stood on.
  */
-export function climbAttempt(level: LevelDef, start: V3, dir: [number, number], o: { sprint: boolean; period: number; hold: number; firstAt: number; seconds?: number; world?: OpenWorld }): { maxY: number; stood: string[]; mantles: number } {
+export function climbAttempt(
+  level: LevelDef,
+  start: V3,
+  dir: [number, number],
+  o: { sprint: boolean; period: number; hold: number; firstAt: number; seconds?: number; world?: OpenWorld; until?: (id: string) => boolean },
+): { maxY: number; stood: string[]; mantles: number } {
   const s = new Sim(level, start);
   if (o.world) s.world = o.world.clone();
   s.settle();
@@ -144,6 +151,7 @@ export function climbAttempt(level: LevelDef, start: V3, dir: [number, number], 
     if (s.p.grounded && s.p.groundBox !== null && stood[stood.length - 1] !== s.p.groundBox) stood.push(s.p.groundBox);
     if (s.p.feet[1] > maxY) maxY = s.p.feet[1];
     if (s.events.some((e) => e.type === 'respawn')) break;
+    if (o.until && s.p.grounded && s.p.groundBox !== null && o.until(s.p.groundBox)) break;
   }
   return { maxY, stood, mantles: s.count('mantle') };
 }
@@ -249,10 +257,12 @@ export interface SoundnessResult {
   refusals: string[];
 }
 
-/** `seconds` of random input from `start` (or the spawn when null). Asserts soundness on every frame and a not-stuck probe every 5 s. */
-export function soundnessRun(level: LevelDef, seed: number, start: V3 | null, seconds: number, tag: string): SoundnessResult {
+/** `seconds` of random input from `start` (or the spawn when null), with `opts.keystones` keystones in hand. Asserts soundness on every frame and a not-stuck probe every 5 s. */
+export function soundnessRun(level: LevelDef, seed: number, start: V3 | null, seconds: number, tag: string, opts: { keystones?: number } = {}): SoundnessResult {
   const rnd = mulberry32(seed);
-  const world = new OpenWorld(level);
+  const lv = opts.keystones ? levelWithKeystones(level, opts.keystones) : level;
+  const world = new OpenWorld(lv);
+  if (opts.keystones) giveKeystones(world, opts.keystones);
   const p = start ? new PlayerState(start, 0) : createPlayer(level);
   const frames = Math.round(seconds / DT);
   const res: SoundnessResult = { frames, respawns: 0, probes: 0, modes: {}, events: {}, refusals: [] };
@@ -334,14 +344,24 @@ export function pumpedSwing(level: LevelDef, ring: string, start: V3, p: { taps:
   return stood;
 }
 
-/** `pumpedSwing` over a grid of tapping, pumping and releasing, towards each of the `targets`: every id stood on, with the first policy that got there. */
-export function pumpedSwings(level: LevelDef, ring: string, starts: V3[], targets: V3[], world?: OpenWorld): { trials: number; stood: Map<string, string> } {
+/**
+ * `pumpedSwing` over a grid of tapping, pumping and releasing, towards each of the `targets`: every id stood on, with the first policy that got there.
+ * `grid` narrows the default grid (taps 0-5, pumping 0-5 s, 11 release times 0.12 s apart) for a test that must stay quick.
+ */
+export function pumpedSwings(
+  level: LevelDef,
+  ring: string,
+  starts: V3[],
+  targets: V3[],
+  world?: OpenWorld,
+  grid: { taps?: number[]; pump?: number[]; releases?: number[] } = {},
+): { trials: number; stood: Map<string, string> } {
   const stood = new Map<string, string>();
   let trials = 0;
   for (const start of starts)
-    for (const taps of [0, 1, 2, 3, 5])
-      for (const pump of [0, 1.5, 3, 5])
-        for (let k = 0; k <= 10; k++)
+    for (const taps of grid.taps ?? [0, 1, 2, 3, 5])
+      for (const pump of grid.pump ?? [0, 1.5, 3, 5])
+        for (const k of grid.releases ?? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
           for (const to of targets) {
             trials++;
             for (const id of pumpedSwing(level, ring, start, { taps, pump, release: k * 0.12, to }, world))
