@@ -369,22 +369,27 @@ function planMantle(world: OpenWorld, feet: V3, axis: 0 | 2, sign: 1 | -1, groun
     rmin[axis] = front - MANTLE_REACH;
     rmax[axis] = front;
   }
-  let best: CollisionBox | null = null;
+  // Every top in front that is within reach is a candidate, the highest first: a ledge further up the same face (out of
+  // reach) must not hide one the hands can take. The fit check of planClimb keeps a candidate whose top is covered (a wall
+  // built of stacked boxes) from being climbed into.
+  const max = grounded ? MANTLE_MAX_GROUND : MANTLE_MAX_AIR;
+  const candidates: CollisionBox[] = [];
   for (const bx of world.query(rmin, rmax)) {
     if (!overlaps(rmin, rmax, bx.min, bx.max, 1e-6)) continue;
-    if (best === null || bx.max[1] > best.max[1]) best = bx;
+    const h = bx.max[1] - feet[1];
+    if (h >= MANTLE_MIN - 1e-9 && h <= max + 1e-9) candidates.push(bx);
   }
-  if (!best) return null;
-  const height = best.max[1] - feet[1];
-  if (height < MANTLE_MIN - 1e-9 || height > (grounded ? MANTLE_MAX_GROUND : MANTLE_MAX_AIR) + 1e-9) return null;
-  const edge = sign > 0 ? best.min[axis] : best.max[axis];
-  const target: V3 = [feet[0], best.max[1], feet[2]];
-  target[axis] = edge + sign * MANTLE_INSET;
-  // the centre must stand over the box's top
-  if (!(target[axis] >= best.min[axis] && target[axis] <= best.max[axis] && target[lat] >= best.min[lat] && target[lat] <= best.max[lat])) return null;
-  const climb = planClimb(world, feet, best.max[1], target);
-  if (!climb) return null;
-  return { via: climb.via, to: climb.to, box: best, height };
+  candidates.sort((a, b) => b.max[1] - a.max[1]);
+  for (const best of candidates) {
+    const edge = sign > 0 ? best.min[axis] : best.max[axis];
+    const target: V3 = [feet[0], best.max[1], feet[2]];
+    target[axis] = edge + sign * MANTLE_INSET;
+    // the centre must stand over the box's top
+    if (!(target[axis] >= best.min[axis] && target[axis] <= best.max[axis] && target[lat] >= best.min[lat] && target[lat] <= best.max[lat])) continue;
+    const climb = planClimb(world, feet, best.max[1], target);
+    if (climb) return { via: climb.via, to: climb.to, box: best, height: best.max[1] - feet[1] };
+  }
+  return null;
 }
 
 function startMantle(world: OpenWorld, p: PlayerState, plan: { via: V3; to: V3; box: string; height: number }, ev: OpenEvent[]): void {

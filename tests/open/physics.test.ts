@@ -226,6 +226,29 @@ test('mantle from the ground: up to 1.55 m; 1.5 m climbs and 1.6 m does not', (t
   assert.equal(climb(1.55).s.count('mantle'), 1);
 });
 
+test('a ledge further up the same face does not hide one within reach; a covered top is still not climbed into', () => {
+  // a 1.4 m ledge sticking out 3 m from a face, with a second ledge 5.8 m higher on the same face (out of reach)
+  const ledges = (upperBottom: number) => [
+    FLOOR,
+    box('face', [-3, 0, -12], [3, 20, -9]),
+    box('low', [-3, 0, -9], [3, 1.4, -6]),
+    box('high', [-3, upperBottom, -9], [3, upperBottom + 1, -6]),
+  ];
+  const run = (upperBottom: number) => {
+    const s = new Sim(mkLevel({ boxes: ledges(upperBottom) }), [0, 0, -3]);
+    s.settle();
+    for (let i = 0; i < 200 && !(s.count('mantle') > 0 && s.p.mode === 'move'); i++) s.step({ move: [0, -1] });
+    return s;
+  };
+  const free = run(6.2);
+  assert.equal(free.count('mantle'), 1, 'the 1.4 m ledge is climbed although a higher one is within 8 m above');
+  assert.equal(free.p.feet[1], 1.4);
+  // the upper ledge so low that the body cannot stand on the lower one: no mantle into it
+  const covered = run(2.6);
+  assert.equal(covered.count('mantle'), 0, 'no room above the lower ledge, no mantle');
+  assert.equal(covered.p.feet[1], 0);
+});
+
 test('the mantle takes 0.35 s, ignores the input meanwhile, and rises before it moves in', () => {
   const s = new Sim(mkLevel({ boxes: [FLOOR, box('wall', [-3, 0, -6], [3, 1.2, -4])] }), [0, 0, -2]);
   s.settle();
