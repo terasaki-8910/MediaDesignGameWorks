@@ -2,13 +2,20 @@
 // wall, posing a turn group, and the random-input soundness harness parameterised by level.
 import assert from 'node:assert/strict';
 import { pickAnchor } from '../../src/open/aim.ts';
-import { giveKeystones, levelWithKeystones } from '../../src/open/bot.ts';
+import { giveKeystones } from '../../src/open/bot.ts';
 import { PlayerState, createPlayer, idleInput, overlapDepth, playerBox, stepPlayer, type PlayerInput } from '../../src/open/physics.ts';
 import type { LevelDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld } from '../../src/open/world.ts';
 import { Sim } from './helpers.ts';
 
 export const DT = 1 / 60;
+
+/**
+ * How far from its ring a pumped swing can land (reeling in with taps, pumping along the velocity up to 28 m/s, letting go and flying on): about 36 m,
+ * measured by the sweeps of area3-sw.test.ts. A ring takes a player from 30 m (its default range), so a ring within this distance of a gate's near side
+ * is a candidate for a shortcut past it: every ring-proximity test checks against this, not against 30 m.
+ */
+export const PUMPED_REACH = 36;
 
 /** A world with the turn group `group` stepped (by the handle, in the direction of `index`) until it rests at state index `index`. */
 export function posedWorld(level: LevelDef, group: string, index: number): OpenWorld {
@@ -260,8 +267,7 @@ export interface SoundnessResult {
 /** `seconds` of random input from `start` (or the spawn when null), with `opts.keystones` keystones in hand. Asserts soundness on every frame and a not-stuck probe every 5 s. */
 export function soundnessRun(level: LevelDef, seed: number, start: V3 | null, seconds: number, tag: string, opts: { keystones?: number } = {}): SoundnessResult {
   const rnd = mulberry32(seed);
-  const lv = opts.keystones ? levelWithKeystones(level, opts.keystones) : level;
-  const world = new OpenWorld(lv);
+  const world = new OpenWorld(level);
   if (opts.keystones) giveKeystones(world, opts.keystones);
   const p = start ? new PlayerState(start, 0) : createPlayer(level);
   const frames = Math.round(seconds / DT);

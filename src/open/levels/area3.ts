@@ -1,12 +1,14 @@
 // Area 3 of FOLD / CITY: the open world. Metres; north is -z, east is +x, y is up. Docs: docs/design/area3.md.
 //
-// This file is built from parts, one function per place, so a part can be added or changed without touching the others:
-//   arrival()  the spawn deck, the stepped bridge, the teaching pieces beside it            (south, z 24..86)
-//   hub()      the plaza round the spire, the four corner bridges, the spire as a landmark   (centre)
+// This file is built from parts, one function per place, so a part can be changed without touching the others:
+//   arrival()   the spawn deck, the stepped bridge, the teaching pieces beside it            (south, z 24..86)
+//   hub()       the plaza round the spire, the four corner bridges, the spire as a landmark   (centre)
 //   quarterNW() the fold workshop: drawbridge D, turntable T, tower, arm A, shutter S         (x -112..-30, z -107..-24)
 //   quarterSE() the rooftop avenue: roofs, a swing, a sprint gap, two zip-mantles, a spiral   (x 24..110, z 18..92)
-// The two quarters still to come (SW, NE) and the spire's ascent are marked `TODO(run 2)` where they plug in; the goal
-// asks for 4 keystones while only 2 exist, so the level is checked with `checkLevel(area3, { keystones: AREA3_KEYSTONES })`.
+//   quarterSW() (area3-sw.ts) the canal and the lock: sliders, lifts, a pusher               (x -125..-30, z 18..92.5)
+//   quarterNE() (area3-ne.ts) the folded street: a wall of ledges, one fold                  (x 30..125, z -107.5..-20)
+//   spire()     the helix of stair flights round the spire, from the plaza to the crown
+// The level has four keystones (k_nw, k_se, k_sw, k_ne), eight paper cranes and one goal on the crown, which asks for all four keystones.
 //
 // Design rules (src/open/envelope.ts, pinned by tests/open/envelope.test.ts):
 //   walk gap <= 4.0 m, sprint gap 5.6-6.6 m at the same height (5.2 m when the far roof is 3 m higher: measured by the sweep in
@@ -17,10 +19,8 @@
 // Box coordinates are for state index 0 of their group (every group below starts at index `initial`, which is 0 where noted).
 import type { AnchorDef, BoxDef, GoalDef, GroupDef, HandleDef, LevelDef, ObjectiveDef, V3 } from '../types.ts';
 import { block, deck, L, mass, part, stairZ, v, type Part } from './area3-kit.ts';
-
-/** How many keystones the finished area has. Only k_nw and k_se exist yet (SW and NE come in the second run). */
-export const AREA3_KEYSTONES = 4;
-
+import { quarterNE } from './area3-ne.ts';
+import { quarterSW } from './area3-sw.ts';
 
 // =====================================================================================================================
 // Arrival (south). The spawn deck (top 10), a stepped bridge down to the hub (top 6), and small optional teaching pieces
@@ -80,14 +80,14 @@ function hub(): Part {
   // the spire: the shaft (top 84) and the crown (85); its ascent is spire() below
   boxes.push(mass('spire', -5, 5, -5, 5, 84, { look: 'stone', label: L('尖塔', 'The spire') }));
   boxes.push(block('crown', -8, 8, 84, 85, -8, 8, { look: 'gilt', label: L('尖塔の頂', 'Spire crown') }));
-  // NE corner (TODO(run 2): the folded street): a short stub for now.
+  // NE corner: the stub the folded street's stair starts on (area3-ne.ts)
   boxes.push(deck('hb_ne', 24, 34, -24, -18, 6));
-  // SW corner (TODO(run 2): the canal and sluice): a short stub for now.
+  // SW corner: the stub the canal's stair starts on (area3-sw.ts)
   boxes.push(deck('hb_sw', -34, -24, 18, 24, 6));
   return part({ boxes });
 }
 
-/** The goal stands on the crown. It asks for all four keystones; the level has two so far. */
+/** The goal stands on the crown. It asks for all four keystones. */
 const GOAL: GoalDef = { at: v(0, 85, 0), radius: 2.5, requires: 4 };
 
 // =====================================================================================================================
@@ -518,8 +518,7 @@ function spire(): Part {
 // =====================================================================================================================
 
 function build(): LevelDef {
-  const parts = [arrival(), hub(), quarterNW(), quarterSE(), spire()];
-  // TODO(run 2): quarterSW() (the canal and sluice, a clockwork quarter) and quarterNE() (the folded street) plug in here.
+  const parts = [arrival(), hub(), quarterNW(), quarterSE(), quarterSW(), quarterNE(), spire()];
   return {
     id: 'area3',
     title: L('第三区画', 'Area 3'),

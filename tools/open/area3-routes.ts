@@ -144,7 +144,7 @@ const streetToRoof1: RouteStep[] = [
   { kind: 'go', to: [38.7, 8, 57], tol: 0.6 },
 ];
 
-/** Back from the lantern: down the spiral, a drop to the dome roof, its east strip and a sprint jump down to roof 6 and roof 5, off roof 5's edge onto the street, the steps up to roof 1, the bridge. */
+/** Back from the lantern: down the spiral, a drop to the dome roof, its east strip and a sprint jump down to roof 6 and roof 5, off roof 5's edge onto the street, the steps up to roof 1, the bridge; it ends on the bridge by the plaza's SE corner. */
 export function seBack(): RouteStep[] {
   return [
     { kind: 'go', to: [103, 39.6, 58.5], tol: 0.5 },
@@ -161,16 +161,9 @@ export function seBack(): RouteStep[] {
     { kind: 'go', to: [35, 8, 47], tol: 1 },
     { kind: 'go', to: [35, 6, 38], tol: 1 },
     { kind: 'go', to: [35, 6, 21], tol: 1 },
-    { kind: 'go', to: [20, 6, 22], tol: 1 },
-    { kind: 'go', to: [-22, 6, 22], tol: 1.5 },
-    { kind: 'go', to: [-22, 6, -22], tol: 1.5 },
   ];
 }
 
-/** One run from the spawn: the hub, the SE keystone, back to the hub, then the NW keystone. */
-export function bothKeystones(): RouteStep[] {
-  return [...toHub, ...seRoute(), ...seBack(), ...nwRoute()];
-}
 
 // --- the cranes of this run ---------------------------------------------------------------------------------------------------
 
@@ -356,7 +349,6 @@ export const routes: MapRoute[] = [
   { id: 'spawn to hub', steps: toHub, maxSeconds: 30 },
   { id: 'NW to k_nw', steps: nwRoute(), start: [-22, 6, -22], maxSeconds: 240 },
   { id: 'SE to k_se', steps: seRoute(), start: [22, 6, 22], maxSeconds: 240 },
-  { id: 'both keystones', steps: bothKeystones(), maxSeconds: 400 },
   { id: 'crane arch', steps: craneArch, start: [-2, 8.8, 58.5], maxSeconds: 90 },
   { id: 'crane under the bridge', steps: craneUnder, start: [0, 7.2, 40], maxSeconds: 60 },
   { id: 'crane under T', steps: craneNW, start: [-67, 6, -44], maxSeconds: 90 },

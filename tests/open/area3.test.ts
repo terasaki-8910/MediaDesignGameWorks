@@ -1,16 +1,20 @@
-// Area 3: the map is clean and within its limits, and bots driving the real controller finish the routes of this run (the arrival,
-// the hub, the NW fold workshop, the SE rooftops, the cranes). The ablations are in area3-nw.test.ts and area3-se.test.ts; the
-// random-input soundness in area3-soundness.test.ts.
+// Area 3: the map is clean and within its limits, and bots driving the real controller finish the routes of the arrival, the hub, the NW fold
+// workshop, the SE rooftops and every crane (the SW and NE quarters and the spire have their routes in their own files). The ablations are in
+// area3-nw.test.ts, area3-se.test.ts, area3-sw.test.ts, area3-ne.test.ts and area3-spire.test.ts, every one of them on this whole level; the two full
+// games and the rings of one part against the gates of the others are in area3-full.test.ts and area3-integrate.test.ts; the random-input soundness
+// in area3-soundness.test.ts.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { giveKeystones, levelWithKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
+import { giveKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
 import { checkLevel } from '../../src/open/check.ts';
-import { AREA3_KEYSTONES, area3 } from '../../src/open/levels/area3.ts';
+import { area3 } from '../../src/open/levels/area3.ts';
 import type { BoxDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld, turnPoseBoxes } from '../../src/open/world.ts';
+import { PUMPED_REACH } from './area3-helpers.ts';
 import { Sim } from './helpers.ts';
-import { bothKeystones, craneArch, craneBalcony, craneChimney, craneNW, craneSpire, craneUnder, fallSE, fallTrail, nwRoute, seRoute, toHub } from '../../tools/open/area3-routes.ts';
+import { craneArch, craneBalcony, craneChimney, craneNW, craneSpire, craneUnder, fallSE, fallTrail, nwRoute, seRoute, toHub } from '../../tools/open/area3-routes.ts';
+import { NE_START, SW_START, neCraneRoute, swCraneRoute } from '../../tools/open/area3-routes-quarters.ts';
 
 const box = (id: string): BoxDef => {
   const b = area3.boxes.find((x) => x.id === id);
@@ -21,15 +25,12 @@ const count = (events: { type: string }[], type: string): number => events.filte
 
 // --- the data ---------------------------------------------------------------------------------------------------------------------
 
-test('checkLevel(area3) is clean (all four keystones planned, two present)', () => {
-  assert.equal(area3.objectives.filter((o) => o.kind === 'keystone').length, 2, 'k_nw and k_se; k_sw and k_ne come in the second run');
+test('checkLevel(area3) is clean, with no plan for keystones to come: four keystones and eight cranes, and the goal and the spire ask for the four', () => {
+  assert.deepEqual(area3.objectives.filter((o) => o.kind === 'keystone').map((o) => o.id).sort(), ['k_ne', 'k_nw', 'k_se', 'k_sw']);
+  assert.equal(area3.objectives.filter((o) => o.kind === 'crane').length, 8);
   assert.equal(area3.goal.requires, 4);
-  assert.deepEqual(checkLevel(area3, { keystones: AREA3_KEYSTONES }), []);
-  // without the plan the check refuses, and says why (so the option cannot hide a real problem)
-  const bare = checkLevel(area3);
-  assert.ok(bare.length > 0 && bare.every((p) => p.rule === 'ref'), 'only the references to the missing keystones');
-  assert.ok(bare.some((p) => /goal requires 4 keystones; the level has 2/.test(p.message)));
-  assert.ok(bare.some((p) => /handle h_sp requires 4 keystones; the level has 2/.test(p.message)), 'the spire handle and its rings need the four too');
+  assert.equal(area3.handles.find((h) => h.id === 'h_sp')?.requires, 4);
+  assert.deepEqual(checkLevel(area3), []);
 });
 
 test('the fixed landmarks are where the design puts them', (t) => {
@@ -50,9 +51,10 @@ test('the fixed landmarks are where the design puts them', (t) => {
   t.diagnostic(`${area3.boxes.length} boxes, ${area3.groups.length} groups, ${area3.handles.length} handles, ${area3.anchors.length} rings, ${area3.objectives.length} objectives`);
 });
 
-test('at most 450 boxes in these parts (the SW and NE quarters of the other run come on top)', (t) => {
+test('at most 450 boxes in the whole level', (t) => {
   assert.ok(area3.boxes.length <= 450, `${area3.boxes.length} boxes`);
-  t.diagnostic(`box count: ${area3.boxes.length} of 450 (${area3.boxes.filter((b) => b.id.startsWith('sp_')).length} in the spire's helix)`);
+  const of = (re: RegExp): number => area3.boxes.filter((b) => re.test(b.id)).length;
+  t.diagnostic(`box count: ${area3.boxes.length} of 450 (arrival ${of(/^(arr|ab_|tw_|tu_|tt_)/)}, hub ${of(/^(plaza|spire$|crown|hb_)/)}, NW ${of(/^nw_/)}, SE ${of(/^se_/)}, SW ${of(/^sw_/)}, NE ${of(/^ne_/)}, the spire's helix ${of(/^sp_/)})`);
 });
 
 test('the footprint stays inside the background canyon: x -125..125, |z + 7.5| <= 100', () => {
@@ -130,14 +132,22 @@ test('labels in both languages: handles, groups (with a label for every state), 
   for (const id of ['arr', 'plaza', 'spire', 'crown', 'nw_yard', 'nw_pe', 'nw_t', 'nw_l1', 'nw_p', 'nw_l2', 'nw_base', 'nw_kw_n', 'nw_floor', 'se_r1', 'se_r2', 'se_r3', 'se_r4', 'se_r5', 'se_r6', 'se_dome', 'se_drum', 'se_lantern']) both(box(id).label, `box ${id}`);
 });
 
-test('every ring has a one-line comment saying what it is for, and a short range only where the comment says why', () => {
-  const src = readFileSync(new URL('../../src/open/levels/area3.ts', import.meta.url), 'utf8').split('\n');
+/** The files the parts of the level live in: each ring is defined in one of them. */
+const LEVEL_FILES = ['area3.ts', 'area3-sw.ts', 'area3-ne.ts'];
+
+test('every ring has a one-line comment saying what it is for, and a short range only where the comment says why (in whichever level file it is defined)', () => {
+  const sources = LEVEL_FILES.map((f) => ({ f, src: readFileSync(new URL(`../../src/open/levels/${f}`, import.meta.url), 'utf8').split('\n') }));
+  const where = new Set<string>();
   for (const a of area3.anchors) {
-    const at = src.findIndex((l) => l.includes(`id: '${a.id}'`));
+    const found = sources.map(({ f, src }) => ({ f, src, at: src.findIndex((l) => l.includes(`id: '${a.id}'`)) })).filter((x) => x.at >= 0);
+    assert.equal(found.length, 1, `exactly one level file defines ring ${a.id} (${found.map((x) => x.f).join(', ') || 'none'})`);
+    const { f, src, at } = found[0];
+    where.add(f);
     assert.ok(at > 0, `the source defines ring ${a.id}`);
-    assert.match(src[at - 1].trim(), /^\/\/ .{20,}/, `ring ${a.id} has a comment on the line above it`);
-    if (a.range !== undefined) assert.match(src.slice(Math.max(0, at - 3), at).join(' '), /range/i, `ring ${a.id} has its own range: the comment says why`);
+    assert.match(src[at - 1].trim(), /^\/\/ .{20,}/, `ring ${a.id} has a comment on the line above it (${f})`);
+    if (a.range !== undefined) assert.match(src.slice(Math.max(0, at - 3), at).join(' '), /range/i, `ring ${a.id} has its own range: the comment says why (${f})`);
   }
+  assert.deepEqual([...where].sort(), [...LEVEL_FILES].sort(), 'the rings are defined in all three files, and the test read all three');
   // none of the rings outside the spire is within 30 m of the crown (the spire's own are, and are checked in area3-spire.test.ts)
   for (const a of area3.anchors.filter((x) => !/^a_(sp|crown)/.test(x.id))) assert.ok(Math.hypot(a.at[0] - area3.goal.at[0], a.at[1] - area3.goal.at[1], a.at[2] - area3.goal.at[2]) > 30, `ring ${a.id} is more than 30 m from the crown`);
 });
@@ -190,7 +200,7 @@ test('every fold can be undone: each handle turns its group back to where it was
 
 test('zip-mantle rings are mounted by the rule: 0.4 m below the ledge top, 0.6 m out from the face, face set; swing rings have no ledge to catch', () => {
   const faced = area3.anchors.filter((a) => a.face);
-  assert.deepEqual(faced.map((a) => a.id).sort(), ['a_arch', 'a_crown', 'a_dome', 'a_drum'], 'the zip-mantles: the arch, the dome, the drum and the crown');
+  assert.deepEqual(faced.map((a) => a.id).sort(), ['a_arch', 'a_crown', 'a_dome', 'a_drum', 'a_ne1', 'a_ne2'], 'the zip-mantles: the arch, the dome, the drum, the crown and the two of the folded street');
   for (const a of faced) {
     const [fx, , fz] = a.face!;
     // the box whose top is 0.4 m above the ring and whose face (the side the ring is on) is 0.6 m from it
@@ -245,7 +255,7 @@ test('ring audit: the dome and drum rings are takeable only from their own roofs
   for (const a of area3.anchors.filter((x) => !/^a_(sp|crown)/.test(x.id))) for (const id of takers.get(a.id)!) assert.ok(!id.startsWith('nw_') && !id.startsWith('sp_') && id !== 'spire' && id !== 'crown', `ring ${a.id} can be taken from ${id}`);
 });
 
-test('ring proximity: no ring within 30 m of the near side of a fold gate (D, A, S), except the whitelisted', () => {
+test('ring proximity: no ring within the reach of a pumped swing (36 m) of the near side of a fold gate (D, A, S), except the whitelisted', () => {
   // Each entry: ring id -> why it may be near a gate. Empty: no ring in this run is near any gate of the workshop.
   const whitelist: Record<string, Record<string, string>> = { g_d: {}, g_a: {}, g_s: {} };
   // the near side of a gate: the points a player stands on before the fold is done
@@ -262,11 +272,11 @@ test('ring proximity: no ring within 30 m of the near side of a fold gate (D, A,
     for (const a of area3.anchors)
       for (const p of pts) {
         const d = Math.hypot(a.at[0] - p[0], a.at[1] - p[1], a.at[2] - p[2]);
-        if (d <= 30) assert.ok(whitelist[gate][a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${gate}`);
+        if (d <= PUMPED_REACH) assert.ok(whitelist[gate][a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${gate}`);
         cands.set(`${gate}/${a.id}`, Math.min(cands.get(`${gate}/${a.id}`) ?? Infinity, d));
       }
   // the nearest any ring gets to each gate (for the report): far
-  for (const [k, d] of cands) assert.ok(d > 30, `${k}: ${d}`);
+  for (const [k, d] of cands) assert.ok(d > PUMPED_REACH, `${k}: ${d}`);
   // and the gates' handles are where the player can reach them
   for (const [gate, handleId] of [['g_d', 'h_d'], ['g_t', 'h_t'], ['g_s', 'h_s'], ['g_a', 'h_a']] as const) assert.equal(area3.handles.find((h) => h.id === handleId)?.controls, gate);
 });
@@ -309,17 +319,6 @@ test('route: SE, from the plaza corner to k_se (roofs, the swing, the sprint gap
   t.diagnostic(`SE: ${r.seconds.toFixed(1)} s, y from ${r.minY.toFixed(2)} to ${r.maxY.toFixed(2)}, ${count(r.events, 'mantle')} mantles`);
 });
 
-test('route: one run from the spawn takes k_se, comes back, takes k_nw; it climbs to at least 40 m', (t) => {
-  const r = runRoute(area3, bothKeystones(), { maxSeconds: 400 });
-  assert.equal(r.ok, true, r.reason);
-  assert.deepEqual([...r.collected].sort(), ['k_nw', 'k_se']);
-  assert.ok(r.maxY >= 40, `maxY ${r.maxY}`);
-  assert.equal(count(r.events, 'respawn'), 0);
-  assert.equal(r.world.keystones, 2);
-  assert.equal(r.events.some((e) => e.type === 'goal'), false, 'the goal wants 4 keystones: two are not enough');
-  t.diagnostic(`both keystones in one run: ${r.seconds.toFixed(1)} s, y from ${r.minY.toFixed(2)} to ${r.maxY.toFixed(2)}`);
-});
-
 test('route: the folds are needed. NW without D, without T, without S or without A does not reach k_nw', () => {
   // each skip fails at a different step, for a reason: D raised is a wall, T unturned has no way to L1, S closed is a slab, A unridden is a void
   const cases: [string, ReturnType<typeof nwRoute>][] = [
@@ -345,12 +344,13 @@ test('cranes: each is collected by a bot (from a nearby start), and the ledges h
     { id: 'c_chim', steps: craneChimney, start: [47, 10.5, 53], endsOn: 'se_chim' },
     { id: 'c_balc', steps: craneBalcony, start: [67.5, 16, 56], endsOn: 'se_r4' },
     { id: 'c_spire', steps: craneSpire, start: [0.5, 37.5, 7.5], endsOn: 'sp_08_shelf', keystones: 4 },
+    { id: 'c_sw', steps: swCraneRoute(), start: SW_START, endsOn: 'sw_isl_s' },
+    { id: 'c_ne', steps: neCraneRoute(), start: NE_START, endsOn: 'ne_r6' },
   ];
   for (const c of cases) {
-    const lv = c.keystones ? levelWithKeystones(area3, c.keystones) : area3;
-    const world = new OpenWorld(lv);
+    const world = new OpenWorld(area3);
     if (c.keystones) giveKeystones(world, c.keystones);
-    const r = runRoute(lv, c.steps, { maxSeconds: 120, start: c.start, world });
+    const r = runRoute(area3, c.steps, { maxSeconds: 240, start: c.start, world });
     assert.equal(r.ok, true, `${c.id}: ${r.reason}`);
     assert.ok(r.collected.includes(c.id), `${c.id} is collected`);
     assert.equal(count(r.events, 'respawn'), 0, `${c.id}: no respawn`);

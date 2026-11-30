@@ -1,12 +1,14 @@
 // E2E check of the way on from one area to the next (v0.6, docs/design/area3.md section 5.5): clearing the first area offers the
 // second one as the one primary action of the clear screen, pressing it opens ?stage=proto&from=area1 with every other URL
 // parameter kept, that page shows the second area's card instead of the title (no revision notes, no consent box) and Start plays
-// it from its first checkpoint, and the way on is saved, so the title offers 続きから：第二区画 next time.
-// The first area is not played: each section's exit cell is teleported onto (the debug hook only places the player; the game's own
-// loop does the clearing), which is what chain.cjs is about; walk.cjs and playthrough.cjs play the puzzles.
+// it from its first checkpoint, and the way on is saved, so the title offers 続きから：第二区画 next time. The same goes on from the second
+// area to the third (v0.6, the open runtime of src/open): clearing the second offers 第三区画へ進む as its one primary action, it opens
+// ?stage=area3&from=proto with the rest of the query kept, the page shows the third area's card, and Start plays it at the spawn.
+// The first and the second area are not played: each section's exit cell is teleported onto (the debug hook only places the player; the game's own
+// loop does the clearing), which is what chain.cjs is about; walk.cjs, playthrough.cjs and mechanics.cjs play the puzzles.
 // Needs a running build: `npm run build && npm run preview` (or set BASE_URL to a deployment).
 // The e2e job of .github/workflows/ci.yml runs this (Linux, software WebGL); locally, install the browser once with `npx playwright install chromium`.
-// SHOTS_OUT=<dir> saves the three pictures (chain-clear.png, chain-card.png, chain-title.png) there; they go to artifacts/shots otherwise.
+// SHOTS_OUT=<dir> saves the pictures (chain-clear.png, chain-card.png, chain-title.png, chain-proto-clear.png, chain-area3-card.png) there; they go to artifacts/shots otherwise.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -124,9 +126,71 @@ assert.deepEqual(
   ['proto', 'title', '1', 'low'],
 );
 
+// ---- the second area, cleared without playing it (the same teleport onto each exit as for the first): the way on is the third area ----
+await ready();
+await page.click('.title .btn.primary');
+await page.waitForFunction(() => window.__fold.mode() === 'play');
+assert.equal(proto.sections.length, 3, 'the second area has three sections');
+for (const [i, s] of proto.sections.entries()) {
+  assert.equal(await F(() => window.__fold.section()), s.id, `in ${s.id}`);
+  await F((c) => window.__fold.teleport(c), s.exit[0]);
+  let r;
+  for (let k = 0; k < 40; k++) {
+    r = await F(() => window.__fold.simulate(0.25));
+    if (r.section !== s.id || r.mode !== 'play') break;
+  }
+  if (i + 1 < proto.sections.length) assert.equal(r.section, proto.sections[i + 1].id, `the exit of ${s.id} leads to ${proto.sections[i + 1].id} (mode ${r.mode})`);
+  else assert.equal(r.mode, 'finale', `the exit of ${s.id} starts the finale`);
+}
+for (let k = 0; k < 30 && (await F(() => window.__fold.mode())) !== 'clear'; k++) await F(() => window.__fold.simulate(1));
+assert.equal(await F(() => window.__fold.mode()), 'clear', 'the second area is cleared');
+assert.equal(await text('.modal.show h2'), '第二区画 踏破');
+assert.deepEqual(await F(() => [...document.querySelectorAll('.modal.show .actions .btn')].map((b) => b.textContent)), ['もう一度遊ぶ', '送信して終える', '第三区画へ進む']);
+assert.deepEqual(await F(() => [...document.querySelectorAll('.modal.show .btn.primary')].map((b) => b.textContent)), ['第三区画へ進む'], 'the way on to the third area is the only primary button');
+assert.deepEqual(await F(() => JSON.parse(localStorage.getItem('fold-city:progress'))), { v: 1, cleared: ['area1', 'proto'] }, 'both areas are saved as cleared');
+await look('chain-proto-clear');
+
+// ---- the way on: ?stage=area3&from=proto, the rest of the query kept ----
+await page.click('.modal.show .btn.primary');
+await page.waitForURL((u) => u.searchParams.get('stage') === 'area3');
+assert.deepEqual(
+  [urlOf().searchParams.get('stage'), urlOf().searchParams.get('from'), urlOf().searchParams.get('debug'), urlOf().searchParams.get('q')],
+  ['area3', 'proto', '1', 'low'],
+);
+// the third area is another runtime (src/open): the page loads it, and its card names the area
+await page.waitForFunction(() => !!window.__open && window.__open.ready(), null, { timeout: 120000 });
+await page.waitForFunction(() => { const b = document.querySelector('.title .btn.primary'); return !!b && !b.disabled; }, null, { timeout: 120000 });
+assert.equal(await F(() => window.__open.mode()), 'title', 'the card is the title of the page');
+assert.equal(await text('.title h1'), '第三区画', 'the card says which area this is');
+assert.equal(await text('.title .sub'), '折り畳まれた街を自由に登る');
+assert.equal(await F(() => window.__open.game.level.id), 'area3');
+await look('chain-area3-card');
+await page.click('.title .btn.primary');
+await page.waitForFunction(() => window.__open.mode() === 'play');
+assert.equal(await F(() => window.__open.mode()), 'play', 'Start plays the third area');
+const spawn = await F(() => window.__open.game.level.spawn.at);
+const feet = await F(() => window.__open.player().feet);
+assert.deepEqual(spawn, [0, 10, 80], 'the spawn is on the arrival deck');
+assert.ok(Math.hypot(feet[0] - spawn[0], feet[2] - spawn[2]) < 0.05 && Math.abs(feet[1] - spawn[1]) < 0.05, `the player stands at the spawn (feet ${feet.map((x) => x.toFixed(2))})`);
+
+// ---- the title now offers to go on in the third area, once the second is cleared ----
+await page.goto(`${BASE}?debug=1&q=low`, { waitUntil: 'load' });
+await ready();
+assert.deepEqual(
+  await F(() => [...document.querySelectorAll('.title-actions .btn')].map((b) => [b.textContent, b.classList.contains('primary')])),
+  [['歩きはじめる', true], ['続きから：第三区画', false], ['操作方法', false], ['設定', false]],
+  'with the first two areas cleared the title offers the third',
+);
+await page.getByRole('button', { name: '続きから：第三区画' }).click();
+await page.waitForURL((u) => u.searchParams.get('stage') === 'area3');
+assert.deepEqual(
+  [urlOf().searchParams.get('stage'), urlOf().searchParams.get('from'), urlOf().searchParams.get('debug'), urlOf().searchParams.get('q')],
+  ['area3', 'title', '1', 'low'],
+);
+
 assert.deepEqual(errors, []);
 await browser.close();
-console.log(`e2e chain: ok (area1 cleared -> 第二区画へ進む -> ${arrived.search} -> card -> Start at cp_1 ${cp1Cell}; 続きから：第二区画; pictures in ${OUT})`);
+console.log(`e2e chain: ok (area1 cleared -> 第二区画へ進む -> ${arrived.search} -> card -> Start at cp_1 ${cp1Cell}; 続きから：第二区画; proto cleared -> 第三区画へ進む -> area3 card -> Start at the spawn; pictures in ${OUT})`);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

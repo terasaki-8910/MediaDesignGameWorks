@@ -18,9 +18,10 @@ export const AREAS: readonly Area[] = [
 
 /**
  * Stages that are played but are not files of src/stages (the third area is a runtime of its own, src/open). They count as
- * available for the way on from the area before them. Empty until such a stage exists.
+ * available for the way on from the area before them: the clear screen of the second area offers the third, and the title offers
+ * to continue in it once the second is cleared.
  */
-export const RUNTIME_STAGES: readonly string[] = [];
+export const RUNTIME_STAGES: readonly string[] = ['area3'];
 
 export const PROGRESS_KEY = 'fold-city:progress';
 
