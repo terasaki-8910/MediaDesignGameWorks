@@ -30,6 +30,12 @@ export interface RouteOptions {
   failOnRespawn?: boolean;
   /** Called after every tick. */
   observe?: (world: OpenWorld, player: PlayerState, seconds: number, stepIndex: number) => void;
+  /** Start with the feet here instead of at the spawn (the last safe spot is this point too). */
+  start?: V3;
+  /** The yaw at `start` (default: the spawn's). */
+  yaw?: number;
+  /** Run in this world (a caller may have posed its groups) instead of a fresh one. */
+  world?: OpenWorld;
 }
 
 export interface RouteResult {
@@ -225,8 +231,8 @@ function makeRunner(step: RouteStep): Runner {
 }
 
 export function runRoute(level: LevelDef, steps: RouteStep[], opts: RouteOptions): RouteResult {
-  const world = new OpenWorld(level);
-  const p = createPlayer(level);
+  const world = opts.world ?? new OpenWorld(level);
+  const p = opts.start ? new PlayerState(opts.start, opts.yaw ?? level.spawn.yaw) : createPlayer(level);
   const events: OpenEvent[] = [];
   const failOnRespawn = opts.failOnRespawn ?? true;
   let frames = 0;
