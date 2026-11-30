@@ -1,11 +1,15 @@
 // Draws a level of the open world (src/open/levels/<name>.ts) as SVG and PNG images, for judging a layout by eye.
 //
-//   node tools/open/mapshot.ts area3 <outdir> [--routes] [--rings] [--zoom=x0,z0,x1,z1[,scale]]
+//   node tools/open/mapshot.ts area3 <outdir> [--routes] [--rings] [--zoom=x0,z0,x1,z1[,scale]] [--zoom-elev=n|w,h0,h1,y0,y1[,scale]]
+//
+// The level id 'area3q' is area 3 with the SW and NE quarters composed on it (tools/open/area3-routes-quarters.ts), drawn with the routes of both modules.
 //
 // Writes <name>-plan.png (+ .svg), <name>-elev-n.png (looking north), <name>-elev-w.png (looking west), and with --routes
 // <name>-routes.png (the plan with the paths of the bot routes of tools/open/<name>-routes.ts, coloured by height).
 // --rings also draws every ring's range (30 m unless the ring has its own). --zoom also writes <name>-zoom.png: the plan of that part
 // (x0,z0 to x1,z1 in metres, at `scale` pixels per metre, 14 by default) with the id of every box, and the routes if --routes is given.
+// --zoom-elev also writes <name>-elev-zoom-<dir>.png: the elevation of that part (looking north: h is x, looking west: h is -z; y0 to y1 in metres; `scale` 8 by default),
+// with the routes (their feet heights) if --routes is given.
 //
 // What is drawn: boxes shaded by their top height (the number is the top), the groups in their `initial` pose with the other
 // poses dashed, rings, handles, objectives (keystones are diamonds, cranes circles), the goal and the spawn. Masses are
@@ -124,6 +128,8 @@ export interface PlanOptions {
   routes?: { id: string; path: V3[] }[];
   /** Draw only this part of the plan (metres) at `scale` pixels per metre; box ids are drawn when the scale is 10 or more. */
   zoom?: { x0: number; z0: number; x1: number; z1: number; scale?: number };
+  /** Draw only this part of an elevation: `h0` to `h1` along the horizontal axis of the view (x looking north, -z looking west), `y0` to `y1` up. */
+  zoomElev?: { h0: number; h1: number; y0: number; y1: number; scale?: number };
 }
 
 function marks(level: LevelDef, proj: (p: V3) => [number, number], s: number, opts: PlanOptions, elevation: boolean): string {
@@ -247,9 +253,14 @@ export function planSvg(level: LevelDef, opts: PlanOptions = {}): { svg: string;
 /** An elevation: `dir` 'n' looks north (x runs right, nearer = larger z), 'w' looks west (north runs right, nearer = larger x). */
 export function elevationSvg(level: LevelDef, dir: 'n' | 'w', opts: PlanOptions = {}): { svg: string; w: number; h: number } {
   const north = dir === 'n';
-  const yTop = 95;
-  const yBot = -30;
-  const view: View = north ? { s: 4, x0: -125, x1: 125, v0: yBot, v1: yTop, margin: 36 } : { s: 4.8, x0: -108, x1: 93, v0: yBot, v1: yTop, margin: 36 };
+  const ze = opts.zoomElev;
+  const yTop = ze ? ze.y1 : 95;
+  const yBot = ze ? ze.y0 : -30;
+  const view: View = ze
+    ? { s: ze.scale ?? 8, x0: north ? ze.h0 : -ze.h1, x1: north ? ze.h1 : -ze.h0, v0: yBot, v1: yTop, margin: 36 }
+    : north
+      ? { s: 4, x0: -125, x1: 125, v0: yBot, v1: yTop, margin: 36 }
+      : { s: 4.8, x0: -108, x1: 93, v0: yBot, v1: yTop, margin: 36 };
   const { w, h } = frame(view, view.x1 - view.x0, view.v1 - view.v0);
   // horizontal coordinate of a world point: looking north it is x; looking west it is -z (north to the right)
   const hx = (p: readonly number[]): number => (north ? p[0] : -p[2]);
@@ -260,11 +271,12 @@ export function elevationSvg(level: LevelDef, dir: 'n' | 'w', opts: PlanOptions 
   const proj = (p: V3): [number, number] => [X(hx(p)), Y(p[1])];
   let body = '';
   body += `<rect x="${view.margin}" y="${view.margin}" width="${f1((hhi - hlo) * view.s)}" height="${f1((view.v1 - view.v0) * view.s)}" fill="#f6f7f8"/>`;
-  for (let u = Math.ceil(hlo / 25) * 25; u <= hhi; u += 25) {
+  const hStep = ze ? 5 : 25;
+  for (let u = Math.ceil(hlo / hStep) * hStep; u <= hhi; u += hStep) {
     body += `<line x1="${f1(X(u))}" y1="${f1(Y(view.v0))}" x2="${f1(X(u))}" y2="${f1(Y(view.v1))}" stroke="#c7ccd1" stroke-width="${u === 0 ? 1.2 : 0.5}"/>`;
     body += `<text x="${f1(X(u))}" y="${f1(view.margin - 8)}" font-size="11" text-anchor="middle" fill="#555">${north ? u : -u}</text>`;
   }
-  for (let y = -25; y <= yTop; y += 5) {
+  for (let y = Math.ceil(yBot / 5) * 5; y <= yTop; y += 5) {
     const major = y % 10 === 0;
     body += `<line x1="${f1(X(hlo))}" y1="${f1(Y(y))}" x2="${f1(X(hhi))}" y2="${f1(Y(y))}" stroke="#c7ccd1" stroke-width="${y === 0 ? 1.2 : major ? 0.5 : 0.25}"/>`;
     if (major) body += `<text x="${view.margin - 6}" y="${f1(Y(y) + 4)}" font-size="11" text-anchor="end" fill="#555">${y}</text>`;
@@ -287,6 +299,30 @@ export function elevationSvg(level: LevelDef, dir: 'n' | 'w', opts: PlanOptions 
     }
     body += `<rect x="${f1(x)}" y="${f1(y)}" width="${f1(bw)}" height="${f1(bh)}" fill="${topColour(b.top, b.group !== undefined)}" fill-opacity="0.88" stroke="${b.group ? '#a85a00' : '#39424a'}" stroke-width="${b.group ? 1 : 0.5}"/>`;
   }
+  if (ze && view.s >= 8) {
+    for (const b of boxes) {
+      if (b.ghost) continue;
+      const u0 = Math.min(hx(b.min), hx(b.max));
+      const u1 = Math.max(hx(b.min), hx(b.max));
+      if (u1 < hlo || u0 > hhi || b.max[1] < yBot || b.min[1] > yTop) continue;
+      if ((u1 - u0) * view.s < 20) continue;
+      body += `<text x="${f1(X(Math.max(u0, hlo)) + 2)}" y="${f1(Y(Math.min(b.max[1], yTop)) + 9)}" font-size="8" fill="${b.top > 40 ? '#eee' : '#222'}">${esc(b.id)} ${f1(b.top)}</text>`;
+    }
+  }
+  if (opts.routes) {
+    const segs: { x1: number; y1: number; x2: number; y2: number; colour: string }[] = [];
+    for (const r of opts.routes)
+      for (let i = 1; i < r.path.length; i++) {
+        const a = r.path[i - 1];
+        const c = r.path[i];
+        if (Math.hypot(c[0] - a[0], c[2] - a[2]) < 0.05 && Math.abs(c[1] - a[1]) < 0.05) continue;
+        const [x1, y1] = proj(a);
+        const [x2, y2] = proj(c);
+        segs.push({ x1, y1, x2, y2, colour: routeColour((a[1] + c[1]) / 2) });
+      }
+    for (const g of segs) body += `<line x1="${f1(g.x1)}" y1="${f1(g.y1)}" x2="${f1(g.x2)}" y2="${f1(g.y2)}" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity="0.7"/>`;
+    for (const g of segs) body += `<line x1="${f1(g.x1)}" y1="${f1(g.y1)}" x2="${f1(g.x2)}" y2="${f1(g.y2)}" stroke="${g.colour}" stroke-width="2" stroke-linecap="round"/>`;
+  }
   body += marks(level, proj, view.s, { ...opts, rings: false }, true);
   body += `<text x="${view.margin}" y="14" font-size="13" font-weight="600" fill="#111">${esc(level.id)} elevation, looking ${north ? 'north (x east →)' : 'west (north →)'}; height in metres</text>`;
   return { svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="Segoe UI, Arial, sans-serif">${body}</svg>`, w, h };
@@ -306,6 +342,12 @@ export function routePath(level: LevelDef, r: MapRoute): { id: string; path: V3[
 }
 
 async function loadLevel(name: string): Promise<LevelDef> {
+  if (name === 'area3q') {
+    // area 3 with the SW and NE quarters composed on it (until area3.ts builds them in itself)
+    const { area3 } = (await import(pathToFileURL(resolve(HERE, '../../src/open/levels/area3.ts')).href)) as { area3: LevelDef };
+    const { composeQuarters } = (await import(pathToFileURL(resolve(HERE, 'area3-routes-quarters.ts')).href)) as { composeQuarters: (l: LevelDef) => LevelDef };
+    return { ...composeQuarters(area3), id: 'area3q' };
+  }
   const mod = (await import(pathToFileURL(resolve(HERE, `../../src/open/levels/${name}.ts`)).href)) as Record<string, unknown>;
   const lvl = (mod[name] ?? Object.values(mod).find((m) => typeof m === 'object' && m !== null && 'boxes' in m)) as LevelDef | undefined;
   if (!lvl) throw new Error(`no level exported from src/open/levels/${name}.ts`);
@@ -313,6 +355,11 @@ async function loadLevel(name: string): Promise<LevelDef> {
 }
 
 async function loadRoutes(name: string): Promise<MapRoute[]> {
+  if (name === 'area3q') {
+    const a = (await import(pathToFileURL(resolve(HERE, 'area3-routes.ts')).href)) as { routes?: MapRoute[] };
+    const b = (await import(pathToFileURL(resolve(HERE, 'area3-routes-quarters.ts')).href)) as { routes?: MapRoute[] };
+    return [...(a.routes ?? []), ...(b.routes ?? [])];
+  }
   const file = resolve(HERE, `${name}-routes.ts`);
   if (!existsSync(file)) return [];
   const mod = (await import(pathToFileURL(file).href)) as { routes?: MapRoute[] };
@@ -337,11 +384,12 @@ async function toPng(images: { svg: string; w: number; h: number; file: string }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const flags = new Set(args.filter((a) => a.startsWith('--') && !a.startsWith('--zoom=')));
+  const flags = new Set(args.filter((a) => a.startsWith('--') && !a.startsWith('--zoom=') && !a.startsWith('--zoom-elev=')));
   const zoomArg = args.find((a) => a.startsWith('--zoom='));
+  const zoomElevArg = args.find((a) => a.startsWith('--zoom-elev='));
   const pos = args.filter((a) => !a.startsWith('--'));
   if (pos.length < 2) {
-    console.error('usage: node tools/open/mapshot.ts <level> <outdir> [--routes] [--rings] [--zoom=x0,z0,x1,z1[,scale]]');
+    console.error('usage: node tools/open/mapshot.ts <level> <outdir> [--routes] [--rings] [--zoom=x0,z0,x1,z1[,scale]] [--zoom-elev=n|w,h0,h1,y0,y1[,scale]]');
     process.exit(2);
   }
   const [name, outdir] = pos;
@@ -367,6 +415,11 @@ async function main(): Promise<void> {
   if (zoomArg) {
     const [x0, z0, x1, z1, scale] = zoomArg.slice('--zoom='.length).split(',').map(Number);
     add(`${name}-zoom`, planSvg(level, { rings, routes: paths, zoom: { x0, z0, x1, z1, scale } }));
+  }
+  if (zoomElevArg) {
+    const [dir, ...nums] = zoomElevArg.slice('--zoom-elev='.length).split(',');
+    const [h0, h1, y0, y1, scale] = nums.map(Number);
+    add(`${name}-elev-zoom-${dir}`, elevationSvg(level, dir === 'w' ? 'w' : 'n', { rings, routes: paths, zoomElev: { h0, h1, y0, y1, scale } }));
   }
   await toPng(images);
   for (const im of images) console.log(`wrote ${im.file}`);

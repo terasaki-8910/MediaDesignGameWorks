@@ -6,14 +6,18 @@
 //
 //   Crossing the canal: two sliders (clock groups g_sa and g_sb, translating along x in opposite directions) meet in the middle.
 //     A rests at the bank, B at the island; they move towards each other, rest 2.2 s two metres apart, and move back. The player rides A to
-//     the middle, jumps the 2 m gap to B, and rides B to the island. The optional ring a_canal is the other way: a pumped swing.
+//     the middle, jumps the 2 m gap to B, and rides B to the island. The optional ring a_canal is the other way: a pumped swing (reel in with taps,
+//     pump along the velocity, let go over the island). The ring is at the bank's north end, 28 m up: a pumped swing reaches about 36 m from its ring
+//     (measured by the sweeps in tests/open/area3-sw.test.ts), the island's near edge is 18 m away and the tower's east face 45 m, so it lands on the island and
+//     nowhere beyond it.
 //   The lock tower: lift L1 (g_l1) rises 12 m from the island (2) to the terrace (14), in a well in the island, beside the tower's east face.
-//     On the terrace a pusher (g_pusher) slides out of a slot in the upper block and covers the east strip of the terrace for 2.2 s at a time;
-//     it pushes whoever stands there over the edge (the fall lands on the island 12 m below). Lift L2 (g_l2) rises 16 m from the terrace
+//     On the terrace a pusher (g_pusher) slides out of a slot in the upper block, covers the east strip of the terrace for 2.2 s at a time and hangs 0.5 m over
+//     its edge: it pushes whoever stands there clear of the edge (the fall lands on the island 12 m below). Lift L2 (g_l2) rises 16 m from the terrace
 //     to 30 on the tower's south face, and its upper rest is 2 m from the upper block: a walk jump to the top.
 //
 // Every clock rests 2.0-2.5 s at each end (dwellMs 2200). Every clock box stands on something in its lowest pose (the bank, the well's floor,
-// the tower's face), and no clock path crosses a static box (checkLevel's 'clock' rule).
+// the tower's face), and no clock path crosses a static box (checkLevel's 'clock' rule). The clocks start at world time 0 with every group at its first
+// offset (A at the bank, B at the island, both lifts down, the pusher in its slot).
 import type { AnchorDef, BoxDef, GroupDef, ObjectiveDef } from '../types.ts';
 import { block, deck, L, mass, part, v, type Part } from './area3-kit.ts';
 
@@ -38,7 +42,7 @@ export const SW = {
   l2: { x0: -111, x1: -107, z0: 76, z1: 80, rise: 16 },
   lower: { x0: -117, x1: -101, z0: 50, z1: 76, top: 14 },
   upper: { x0: -115, x1: -103, z0: 52, z1: 74, top: 30 },
-  pusher: { z0: 62, z1: 66, stroke: 2 },
+  pusher: { z0: 62, z1: 66, stroke: 2.5 },
 } as const;
 
 const STAIR = { x: -34, z0: 20, z1: 24, n: 9, tread: 1, top0: 6, riser: 0.4 };

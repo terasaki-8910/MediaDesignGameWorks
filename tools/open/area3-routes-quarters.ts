@@ -2,9 +2,9 @@
 // (src/open/bot.ts). The tests (tests/open/area3-sw.test.ts, area3-ne.test.ts) and the map tool (tools/open/mapshot.ts) import them, so the route
 // that is drawn is the route that is proved. Deterministic.
 import type { RouteStep } from '../../src/open/bot.ts';
-import type { LevelDef, ObjectiveDef, V3 } from '../../src/open/types.ts';
+import type { LevelDef, V3 } from '../../src/open/types.ts';
 import type { OpenWorld } from '../../src/open/world.ts';
-import { FACE_Z, ledge, quarterNE, type NeLedge } from '../../src/open/levels/area3-ne.ts';
+import { FACE_Z, NE_DOME, ledge, quarterNE, type NeLedge } from '../../src/open/levels/area3-ne.ts';
 import { quarterSW, SW } from '../../src/open/levels/area3-sw.ts';
 import type { MapRoute } from './mapshot.ts';
 
@@ -34,7 +34,6 @@ export function withoutGroups(level: LevelDef, ids: string[]): LevelDef {
   return { ...level, boxes: level.boxes.filter((b) => !(b.group !== undefined && drop.has(b.group))), groups: level.groups.filter((g) => !drop.has(g.id)), handles: level.handles.filter((h) => !drop.has(h.controls)) };
 }
 
-export type { ObjectiveDef };
 
 // --- waiting for a clock ------------------------------------------------------------------------------------------------------------------
 
@@ -50,6 +49,7 @@ const wait = (group: string, state: number, ms: number): RouteStep => ({ kind: '
 
 // --- SW: the canal and the lock -------------------------------------------------------------------------------------------------------------
 
+export const SW_START: V3 = [-26, 6, 22];
 const { l1, l2, lower, upper } = SW;
 /** The x of the terrace's east strip (between the upper block and the lower block's east edge) and the z of its south strip. */
 const STRIP_X = (lower.x1 + upper.x1) / 2;
@@ -118,37 +118,46 @@ export function swCraneRoute(): RouteStep[] {
 
 // --- NE: the folded street ------------------------------------------------------------------------------------------------------------
 
-/** The z the bot climbs along: 3 m out of the face, inside every ledge (the shallowest is 4 m deep). */
-const RZ = -89;
+/**
+ * The z a climb is made at. The mantle takes the highest box in a thin column in front of the player, so a climb between two deep ledges (6 m or more) is made 4-5 m out
+ * of the face, beside the 4 m ledges overhead; a climb that involves a 4 m ledge is made 2 m out.
+ */
+export function climbZ(from: NeLedge, to: NeLedge): number {
+  const d = Math.min(from.d, to.d);
+  return d >= 6 ? FACE_Z + d - 1.2 : FACE_Z + 2;
+}
 
 /** A jump and a mantle up the side face of `to`, from `from`, which overlaps it: `dir` is the direction of `to` from the standing place (+1 east, -1 west). */
-function climb(from: NeLedge, to: NeLedge, dir: 1 | -1): RouteStep[] {
+export function climb(from: NeLedge, to: NeLedge, dir: 1 | -1): RouteStep[] {
+  const z = climbZ(from, to);
   const x = dir > 0 ? to.x0 - 0.6 : to.x1 + 0.6;
   return [
-    { kind: 'go', to: [x, from.top, RZ], tol: 0.25, stop: true },
-    { kind: 'jump', toward: [dir > 0 ? to.x0 + 2.5 : to.x1 - 2.5, to.top, RZ] },
+    { kind: 'go', to: [x, from.top, z], tol: 0.25, stop: true },
+    { kind: 'jump', toward: [dir > 0 ? to.x0 + 2.5 : to.x1 - 2.5, to.top, z] },
   ];
 }
 
 /** A walking or sprinting jump over the gap between `from` and `to` (which do not overlap), run from `run` m behind the edge. */
-function gap(from: NeLedge, to: NeLedge, dir: 1 | -1, o: { sprint?: boolean; run?: number } = {}): RouteStep[] {
+export function gap(from: NeLedge, to: NeLedge, dir: 1 | -1, o: { sprint?: boolean; run?: number } = {}): RouteStep[] {
+  const z = climbZ(from, to);
   const edge = dir > 0 ? from.x1 : from.x0;
-  const behind = edge - dir * (o.run ?? 5);
+  const behind = edge - dir * (o.run ?? 4.5);
   return [
-    { kind: 'go', to: [behind, from.top, RZ], tol: 0.4, stop: true },
-    { kind: 'jump', toward: [dir > 0 ? to.x0 + 3 : to.x1 - 3, to.top, RZ], coyote: 2, sprint: o.sprint ?? false },
+    { kind: 'go', to: [behind, from.top, z], tol: 0.4, stop: true },
+    { kind: 'jump', toward: [dir > 0 ? to.x0 + 3 : to.x1 - 3, to.top, z], coyote: 2, sprint: o.sprint ?? false },
   ];
 }
 
+export const NE_START: V3 = [28, 6, -21];
+
 /**
- * From the hub's stub east down the stair, north along the street to the wall, up the lower half (a doorstep, a ledge, the zip to the second, then the
- * ledges east to P), the fold R1 (turned from P), across the slab, up the upper half west and east to the last ledge, the second zip to the wall's top, the keystone.
+ * From the hub's stub east down the stair, north along the street to the wall, up the lower half (a doorstep, a ledge, the first zip to a2, then the ledges east
+ * to a8 and back west onto P), the fold R1 (turned from P), across the slab, up the upper half (west, then east) to the last ledge.
  * `skip.r1` leaves the turn out (the route then fails at the slab).
  */
-export function neRoute(skip: { r1?: boolean } = {}): RouteStep[] {
-  const L_ = (id: string): NeLedge => ledge(id);
-  const [s0, a1, a2, a3, a4, a5, a6, a7, a8, a9, p] = ['ne_s0', 'ne_a1', 'ne_a2', 'ne_a3', 'ne_a4', 'ne_a5', 'ne_a6', 'ne_a7', 'ne_a8', 'ne_a9', 'ne_p'].map(L_);
-  const [q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11] = ['ne_q0', 'ne_q1', 'ne_q2', 'ne_q3', 'ne_q4', 'ne_q5', 'ne_q6', 'ne_q7', 'ne_q8', 'ne_q9', 'ne_q10', 'ne_q11'].map(L_);
+export function neToLastLedge(skip: { r1?: boolean } = {}): RouteStep[] {
+  const [s0, a1, a2, a3, a4, a5, a6, a7, a8, p] = ['ne_s0', 'ne_a1', 'ne_a2', 'ne_a3', 'ne_a4', 'ne_a5', 'ne_a6', 'ne_a7', 'ne_a8', 'ne_p'].map(ledge);
+  const [q0, q1, q2, q3, q4, r1, r2, r3, r4, r5, r6] = ['ne_q0', 'ne_q1', 'ne_q2', 'ne_q3', 'ne_q4', 'ne_r1', 'ne_r2', 'ne_r3', 'ne_r4', 'ne_r5', 'ne_r6'].map(ledge);
   const steps: RouteStep[] = [
     // east down the stair (14 steps of 0.4 m), north along the approach to the street, along the street to the doorstep
     { kind: 'go', to: [40, 3.6, -22], tol: 1.5 },
@@ -162,49 +171,60 @@ export function neRoute(skip: { r1?: boolean } = {}): RouteStep[] {
     { kind: 'go', to: [55.5, a1.top, FACE_Z + a1.d - 0.7], tol: 0.4, stop: true },
     { kind: 'zip', anchor: 'a_ne1' },
     ...climb(a2, a3, 1),
-    // a3 -> a4: the 6 m sprint gap
-    { kind: 'go', to: [60.5, a3.top, RZ], tol: 0.4, stop: true },
-    { kind: 'jump', toward: [a4.x0 + 3, a4.top, RZ], coyote: 2, sprint: true },
+    ...climb(a3, a4, 1),
     ...climb(a4, a5, 1),
     ...climb(a5, a6, 1),
     ...climb(a6, a7, 1),
-    ...climb(a7, a8, -1),
-    ...climb(a8, a9, 1),
-    ...climb(a9, p, -1),
+    ...climb(a7, a8, 1),
+    ...climb(a8, p, -1),
     // the fold: the handle is 5 m from the slab's foot
-    { kind: 'go', to: [p.x0 + 5.5, p.top, RZ], tol: 0.4, stop: true },
+    { kind: 'go', to: [p.x0 + 5.5, p.top, FACE_Z + 2], tol: 0.4, stop: true },
   ];
   if (!skip.r1) steps.push({ kind: 'turn', dir: 1 });
   steps.push(
     // across the slab (laid flat: 0.4 m above P), onto Q
-    { kind: 'go', to: [p.x0 - 3, p.top + 0.4, -90], tol: 0.6 },
-    { kind: 'go', to: [q0.x1 - 2, q0.top, -90], tol: 0.6 },
-    // the upper half
+    { kind: 'go', to: [p.x0 - 3, p.top + 0.4, FACE_Z + 2], tol: 0.6 },
+    { kind: 'go', to: [q0.x1 - 2, q0.top, FACE_Z + 2], tol: 0.6 },
+    // the upper half: west along run 2, east along run 3
     ...climb(q0, q1, -1),
-    ...gap(q1, q2, -1),
+    ...climb(q1, q2, -1),
     ...climb(q2, q3, -1),
-    ...climb(q3, q4, 1),
-    ...climb(q4, q5, 1),
-    ...climb(q5, q6, 1),
-    ...gap(q6, q7, 1),
-    ...climb(q7, q8, 1),
-    ...climb(q8, q9, -1),
-    ...climb(q9, q10, -1),
-    ...climb(q10, q11, -1),
-    // the second zip-mantle: from q11 up the wall's face to its top; then to the keystone
-    { kind: 'go', to: [60.5, q11.top, RZ], tol: 0.4, stop: true },
-    { kind: 'zip', anchor: 'a_ne2' },
-    { kind: 'go', to: [70, 70, -93.5], tol: 0.6 },
-    { kind: 'expect', objective: 'k_ne' },
+    ...climb(q3, q4, -1),
+    ...climb(q4, r1, 1),
+    ...climb(r1, r2, 1),
+    ...gap(r2, r3, 1),
+    ...climb(r3, r4, 1),
+    ...climb(r4, r5, 1),
+    ...climb(r5, r6, 1),
   );
   return steps;
+}
+
+/** From the stub to the keystone: the climb to the last ledge, the second zip-mantle up the wall's face to its top, the keystone. */
+export function neRoute(skip: { r1?: boolean } = {}): RouteStep[] {
+  const r6 = ledge('ne_r6');
+  return [
+    ...neToLastLedge(skip),
+    { kind: 'go', to: [(r6.x0 + r6.x1) / 2, r6.top, FACE_Z + 2], tol: 0.4, stop: true },
+    { kind: 'zip', anchor: 'a_ne2' },
+    { kind: 'go', to: [80, 70, -93.5], tol: 0.6 },
+    { kind: 'expect', objective: 'k_ne' },
+  ];
+}
+
+/** From the stub to the crane on the sideways dome: the climb to the last ledge, a 3.5 m jump east onto the dome, the crane, and the jump back. */
+export function neCraneRoute(): RouteStep[] {
+  const r6 = ledge('ne_r6');
+  const dome: NeLedge = { id: NE_DOME.id, x0: NE_DOME.x0, x1: NE_DOME.x1, top: NE_DOME.top, d: NE_DOME.d, half: 'high' };
+  return [...neToLastLedge(), ...gap(r6, dome, 1), { kind: 'go', to: [(dome.x0 + dome.x1) / 2, dome.top, FACE_Z + 2], tol: 0.4 }, { kind: 'expect', objective: 'c_ne' }, ...gap(dome, r6, -1, { run: 3.8 })];
 }
 
 // --- the routes the map tool draws -------------------------------------------------------------------------------------------------------------
 
 export const routes: MapRoute[] = [
-  { id: 'SW to k_sw', steps: swRoute(), start: [-26, 6, 22], maxSeconds: 240 },
-  { id: 'NE to k_ne', steps: neRoute(), start: [28, 6, -21], maxSeconds: 400 },
+  { id: 'SW to k_sw', steps: swRoute(), start: SW_START, maxSeconds: 240 },
+  { id: 'SW crane behind the tower', steps: swCraneRoute(), start: SW_START, maxSeconds: 120 },
+  { id: 'NE to k_ne', steps: neRoute(), start: NE_START, maxSeconds: 400 },
+  { id: 'NE crane on the dome', steps: neCraneRoute(), start: NE_START, maxSeconds: 400 },
 ];
 
-export type { V3 };

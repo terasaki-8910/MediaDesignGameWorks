@@ -349,3 +349,12 @@ export function pumpedSwings(level: LevelDef, ring: string, starts: V3[], target
           }
   return { trials, stood };
 }
+
+// --- clocks ------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** A world whose clocks have run for `ms` milliseconds (a sweep that starts there sees the clockwork at that phase). */
+export function worldAt(level: LevelDef, ms: number): OpenWorld {
+  const w = new OpenWorld(level);
+  if (ms > 0) w.step(ms / 1000);
+  return w;
+}
