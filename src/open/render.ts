@@ -71,8 +71,6 @@ export const BAND_TONE = 0.75;
 /** The stone cornice along the top edge. */
 export const CORNICE_H = 0.4;
 export const CORNICE_OUT = 0.2;
-/** The game's brass for boxes that look 'brass' (arms, shutters, poles) is this much darker than its colour: the gilt stays the brightest accent. */
-export const BRASS_TONE = 0.7;
 /** A box reaching down to this height (its min y) is a tower or a wall: it is drawn down to the background city's ground. */
 export const TALL_FROM = -20;
 export const GROUND = GROUND_Y;
@@ -687,12 +685,11 @@ export class LevelView {
     const stone = own(kit?.material('M_stone'), M.slabSide, true);
     this.gilt = own(kit?.material('M_gilt'), M.brass, false);
     this.bronze = own(kit?.material('M_bronze_dark') ?? kit?.material('M_bronze_trim'), M.slate, false);
-    // The boxes' looks: stone and paving boxes are drawn in the kit's paving (tops) and stone (walls); 'gilt' is the kit's gilt (so
-    // the spire's crown takes the sky like the rings), 'dark' its dark bronze, 'brass' the game's brass (a darker gold than the
-    // gilt: it has no extra reflection of the sky, so the gilt stays the brightest accent).
-    const brass = own(M.brass, M.brass, false);
-    brass.color.multiplyScalar(BRASS_TONE);
-    this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass };
+    // The boxes' looks: stone and paving boxes are drawn in the kit's paving (tops) and stone (walls); 'gilt' is the kit's gilt for
+    // small accents (it takes the sky like the rings), 'dark' its dark bronze. 'brass' (the machinery: arms, shutters, poles, lift
+    // decks) is dark bronze too, after the brief (dark bronze for posts, rails and the bodies of what is operated; gilt only for
+    // ornament, cyan for what can be operated): a saturated brass read as yellow plastic over the whole area (2026-11-30 review).
+    this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass: this.bronze };
 
     // static boxes: a mesh per material (paving tops, stone walls, and the metals that are used); supports reach down to the city's ground
     const statics = level.boxes.filter((b) => b.group === undefined);

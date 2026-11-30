@@ -79,7 +79,7 @@ function hub(): Part {
   boxes.push(deck('plaza', -24, 24, -24, 24, 6, 1.5, { label: L('尖塔の広場', 'Spire plaza') }));
   // the spire: the shaft (top 84) and the crown (85); its ascent is spire() below
   boxes.push(mass('spire', -5, 5, -5, 5, 84, { look: 'stone', label: L('尖塔', 'The spire') }));
-  boxes.push(block('crown', -8, 8, 84, 85, -8, 8, { look: 'gilt', label: L('尖塔の頂', 'Spire crown') }));
+  boxes.push(block('crown', -8, 8, 84, 85, -8, 8, { look: 'paving', label: L('尖塔の頂', 'Spire crown') }));
   // NE corner: the stub the folded street's stair starts on (area3-ne.ts)
   boxes.push(deck('hb_ne', 24, 34, -24, -18, 6));
   // SW corner: the stub the canal's stair starts on (area3-sw.ts)
