@@ -53,7 +53,7 @@ jobs:
           - name: d
             scripts: preview playthrough
           - name: e
-            scripts: mechanics
+            scripts: mechanics open
     env:
       BASE_URL: http://127.0.0.1:4196/
       SHOTS_OUT: ${{ github.workspace }}/artifacts/shots

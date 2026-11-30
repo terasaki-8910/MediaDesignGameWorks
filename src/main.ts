@@ -6,6 +6,7 @@ import { Hud } from './game/hud.ts';
 import { RUNTIME_STAGES } from './game/progress.ts';
 import { createShots } from './game/shots.ts';
 import { pickStage, stageIdOf } from './game/stageSelect.ts';
+import { isOpenLevel } from './open/levels/index.ts';
 import revision from './revision.json';
 import tunables from './stages/tunables.json';
 import type { Tunables } from './core/tunables.ts';
@@ -19,8 +20,10 @@ const stageFiles = import.meta.glob<StageFile>(['./stages/*.json', '!./stages/tu
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud')!;
 const params = new URLSearchParams(location.search);
-const picked = pickStage(stageFiles, params.get('stage'));
-if (picked.warning) console.warn(picked.warning);
+// the third area is played by a runtime of its own (src/open), loaded only when `?stage=` names one of its levels (levels/index.ts)
+const openLevel = params.get('stage');
+const picked = isOpenLevel(openLevel) ? null : pickStage(stageFiles, params.get('stage'));
+if (picked?.warning) console.warn(picked.warning);
 // the stages the way on from one area to the next can lead to: the files above, and the ones that are played by another runtime
 const available: ReadonlySet<string> = new Set([...Object.keys(stageFiles).map(stageIdOf), ...RUNTIME_STAGES]);
 const isTouchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
@@ -48,7 +51,13 @@ const demo: DemoOptions | undefined =
       }
     : undefined;
 
-if (isTouchOnly && !demo && !shots) {
+if (picked === null) {
+  if (isTouchOnly) new Hud(hudRoot).mobileNotice(hudRoot);
+  else
+    void import('./open/main.ts')
+      .then((m) => m.startOpen(canvas, hudRoot, { levelId: openLevel!, debug: params.has('debug') }))
+      .catch((e) => console.error('the open level could not be started:', e));
+} else if (isTouchOnly && !demo && !shots) {
   new Hud(hudRoot).mobileNotice(hudRoot);
 } else {
   const game = new Game(

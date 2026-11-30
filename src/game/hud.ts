@@ -46,6 +46,20 @@ export interface TitleOptions {
   area?: { name: string; sub: string };
   /** A saved way on: one more button under Start. */
   next?: { label: string; onSelect(): void };
+  /** The key list that 操作方法 shows, for a runtime whose controls are not the grid game's (the open runtime, src/open). */
+  keys?: readonly KeyHelp[];
+}
+
+/** A line of the key list: key caps (or a plain label for the mouse) and what they do. */
+export interface KeyHelp { caps?: string[]; label?: string; text: string }
+
+/**
+ * A clear screen of another kind (the open runtime, src/open): the rows in the table (the ones marked `total` are set apart),
+ * no feedback form, and these buttons in place of the game's own.
+ */
+export interface ClearCustom {
+  rows: { name: string; value: string; total?: boolean }[];
+  buttons: { label: string; primary?: boolean; onSelect(): void }[];
 }
 
 /** The way on from the clear screen: its button (the one primary action there) and what it does, given what the form holds and whether it was sent. */
@@ -77,7 +91,7 @@ const button = (label: string, cls = 'btn') => {
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** The key list of the "操作方法" panel: key caps (or a plain label for the mouse) and what they do. */
-const KEYS: { caps?: string[]; label?: string; text: string }[] = [
+const KEYS: KeyHelp[] = [
   { caps: ['WASD'], text: '移動（Shiftでダッシュ、Spaceでジャンプ）' },
   { label: 'マウス', text: '視点（クリックで固定）。Fold Mode では空きをドラッグして全体を見回す' },
   { label: 'ドラッグ', text: 'Fold Mode で、取っ手か建築をドラッグして回す。離すと一番近い状態に吸い付く' },
@@ -222,7 +236,7 @@ export class Hud {
     }
     start.addEventListener('click', () => o.onStart());
     const controls = button('操作方法');
-    controls.addEventListener('click', () => this.openControls());
+    controls.addEventListener('click', () => this.openControls(o.keys));
     const settings = button('設定');
     settings.addEventListener('click', () => o.onSettings());
     const secondary = h('div', 'secondary');
@@ -288,11 +302,11 @@ export class Hud {
   }
 
   /** The key list, in a small dialog over the title. */
-  openControls() {
+  openControls(keys: readonly KeyHelp[] = KEYS) {
     const el = this.controlsEl;
     el.innerHTML = '';
     const box = dialogBox('操作方法');
-    box.append(h('dl', 'keys', KEYS.map((k) =>
+    box.append(h('dl', 'keys', keys.map((k) =>
       `<dt>${k.caps ? k.caps.map((c) => `<kbd>${c}</kbd>`).join('') : escapeHtml(k.label ?? '')}</dt><dd>${escapeHtml(k.text)}</dd>`).join('')));
     const close = button('閉じる');
     close.addEventListener('click', () => this.closeControls());
@@ -492,7 +506,11 @@ export class Hud {
    * The pause menu (in game) or the settings dialog (from the title): Escape and a click on the backdrop call
    * `onClose` like the button does. `open = false` closes it.
    */
-  pause(open: boolean, s?: Settings, onChange?: (s: Settings) => void, onClose?: () => void, kind: 'pause' | 'settings' = 'pause', auto?: Quality) {
+  pause(
+    open: boolean, s?: Settings, onChange?: (s: Settings) => void, onClose?: () => void, kind: 'pause' | 'settings' = 'pause', auto?: Quality,
+    /** `telemetry: false` leaves out the play-data row, for a runtime that sends none (the open runtime). */
+    rows: { telemetry?: boolean } = {},
+  ) {
     if (!open) return this.closeDialog(this.pauseEl);
     if (!s || !onChange || !onClose) return;
     const el = this.pauseEl;
@@ -519,7 +537,7 @@ export class Hud {
     };
     check('上下反転', 'invertY');
     check('演出の動きを減らす', 'reduceMotion');
-    check('プレイデータを送信する', 'telemetry');
+    if (rows.telemetry !== false) check('プレイデータを送信する', 'telemetry');
     check('ミュート', 'muted');
     const q = document.createElement('select');
     // (自動 says which tier it has chosen for this machine: the GPU's name first, then the frames the title measured)
@@ -543,11 +561,26 @@ export class Hud {
 
   clear(
     stats: ClearStats, onFeedback: (f: ClearFeedback) => void, onAgain: () => void,
-    heading = '第一区画 踏破', next?: ClearNext,
+    heading = '第一区画 踏破', next?: ClearNext, custom?: ClearCustom,
   ) {
     this.clearEl.innerHTML = '';
     const box = dialogBox(heading, 'wide');
     box.tabIndex = -1; // focus lands on the dialog itself; Tab then goes to the first rating
+    if (custom) {
+      // no form and no telemetry: the rows, and the buttons the runtime brings
+      const rows = custom.rows.map((r) => `<tr${r.total ? ' class="total"' : ''}><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.value)}</td></tr>`).join('');
+      box.append(h('div', '', `<table class="rows">${rows}</table>`));
+      const bar = h('div', 'actions');
+      for (const b of custom.buttons) {
+        const el = button(b.label, b.primary ? 'btn primary' : 'btn');
+        el.addEventListener('click', () => b.onSelect());
+        bar.append(el);
+      }
+      box.append(bar);
+      this.clearEl.append(box);
+      this.openDialog(this.clearEl, null, box);
+      return;
+    }
     const rows = stats.sections
       .map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>${fmt(s.sec)}${s.best !== undefined ? `<span class="best">ベスト ${fmt(s.best)}</span>` : ''}</td><td>変形 ${s.actions} 回（最短 ${s.optimal}）</td></tr>`)
       .join('');
