@@ -34,7 +34,16 @@ const CLOCK_SAMPLE = 0.25;
 
 const dupes = (ids: string[]): string[] => ids.filter((id, i) => ids.indexOf(id) !== i).filter((id, i, a) => a.indexOf(id) === i);
 
-export function checkLevel(level: LevelDef): Problem[] {
+/** Options of `checkLevel`. */
+export interface CheckOptions {
+  /**
+   * How many keystones the finished level will have, for a level built in parts whose goal already asks for all of them
+   * (default: the keystones the level has now). The 'ref' rule then compares `requires` against this number.
+   */
+  keystones?: number;
+}
+
+export function checkLevel(level: LevelDef, opts: CheckOptions = {}): Problem[] {
   const out: Problem[] = [];
   /** A broken reference or group makes the geometry checks meaningless. */
   let structural = false;
@@ -55,7 +64,7 @@ export function checkLevel(level: LevelDef): Problem[] {
 
   // --- references --------------------------------------------------------------------------------------------------
   const groups = new Map(level.groups.map((g) => [g.id, g]));
-  const keystones = level.objectives.filter((o) => o.kind === 'keystone').length;
+  const keystones = Math.max(level.objectives.filter((o) => o.kind === 'keystone').length, opts.keystones ?? 0);
   for (const b of level.boxes) if (b.group !== undefined && !groups.has(b.group)) problem('ref', `box ${b.id} is in the unknown group ${b.group}`, [b.id, b.group]);
   for (const h of level.handles) {
     const g = groups.get(h.controls);
