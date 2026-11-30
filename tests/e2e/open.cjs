@@ -36,6 +36,7 @@ const ready = async () => {
 /**
  * Save the frame the loop has drawn (a moment after the last change) and check it is a picture. A frame the adaptive resolution
  * was resizing at that moment is an empty canvas for one frame: it is taken again (a scene that is really blank is blank every time).
+ * Returns the picture that passed.
  */
 const look = async (name) => {
   let why = null;
@@ -46,7 +47,7 @@ const look = async (name) => {
     fs.mkdirSync(OUT, { recursive: true });
     fs.writeFileSync(path.join(OUT, `${name}.png`), buf);
     why = blankReason(frameStats(decodePng(buf)));
-    if (why === null) return;
+    if (why === null) return buf;
   }
   assert.equal(why, null, `${name} is not a blank frame`);
 };
@@ -103,7 +104,31 @@ assert.ok(Math.abs(r.feet[1] - here[1]) < 1e-6 && r.grounded, 'and come back to 
 
 // ---- the course from p1, looking north: the drawbridge's leaf is still up, a wall over w2 ----
 await stand([0, 0, -13], 0, 0.2, 1);
-await look('open-course');
+const course = await look('open-course');
+// the brief's order of brightness, in the picture: the paving of p1 is clearly brighter than the sunlit south face of w1 that rises from it
+// (both left of the avatar, out of its shadow). Linear luminance of a 5 x 5 patch; the numbers were 1.3 to 1.5 before the walls in the sun were cut.
+{
+  const spots = await F(([a, b]) => {
+    const cam = window.__open.game.engine.camera;
+    cam.updateMatrixWorld(true);
+    const V = cam.position.constructor;
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    return [a, b].map((p) => { const n = new V(p[0], p[1], p[2]).project(cam); return [r.left + (n.x * 0.5 + 0.5) * r.width, r.top + (0.5 - n.y * 0.5) * r.height]; });
+  }, [[-2.5, 0, -14.5], [-2.5, 0.7, -16]]);
+  const png = decodePng(course); // (the picture `look` checked, not a second one that could be a blank frame of the adaptive resize)
+  const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const patch = ([x, y]) => {
+    let sum = 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const o = ((Math.round(y) + j) * png.width + Math.round(x) + i) * png.channels;
+      sum += 0.2126 * lin(png.data[o]) + 0.7152 * lin(png.data[o + 1]) + 0.0722 * lin(png.data[o + 2]);
+    }
+    return sum / 25;
+  };
+  const [top, wall] = [patch(spots[0]), patch(spots[1])];
+  console.log(`open: paving ${top.toFixed(3)}, wall in the sun ${wall.toFixed(3)} (ratio ${(wall / top).toFixed(2)}, limit 0.75)`);
+  assert.ok(top > 0.3 && wall < 0.75 * top, `a wall in the sun is darker than the paving it stands over (wall ${wall.toFixed(3)}, paving ${top.toFixed(3)})`);
+}
 
 // ---- the mouse looks round (the pointer is not locked here, so a drag turns the view) ----
 const yaw0 = (await F(() => window.__open.camera())).yaw;

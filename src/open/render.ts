@@ -1,5 +1,5 @@
-// The level of the open runtime as meshes: the boxes (merged by material, textured with the kit's paving and stone by box
-// projection in metres), the supports under them, cornices, rings, handles, keystones, cranes, the gate and the clock strips.
+// The level of the open runtime as meshes: the boxes (merged by material, textured with the kit's paving for every top and its stone
+// for the walls by box projection in metres, or drawn whole in gilt, dark bronze or brass), the supports under them, cornices, rings, handles, keystones, cranes, the gate and the clock strips.
 // The physics lives in src/open (physics.ts, world.ts) and knows nothing of this file; this only draws what the world says.
 // Axes: x east, y up, z south (north is -z). Metres. See docs/design/area3.md section 5.
 import * as THREE from 'three';
@@ -7,7 +7,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { pierKeepOut } from '../game/foldcity/keepout.ts';
 import type { KeepOut } from '../game/foldcity/morphplan.ts';
 import { GROUND_Y, Z0 } from '../game/foldcity/sheet.ts';
-import { place, type Kit } from '../game/kit.ts';
+import { noise, place, type Kit } from '../game/kit.ts';
+import { LOOK } from '../game/look.ts';
 import type { Materials } from '../game/materials.ts';
 import { portalMaterial, prepareDisc } from '../game/portal.ts';
 import { Thread, threadMaterial } from '../game/thread.ts';
@@ -19,12 +20,52 @@ import type { OpenWorld } from './world.ts';
 /** How often each material's texture repeats, in metres (as on the kit's own pieces). */
 export const PAVING_REPEAT = 4;
 export const STONE_REPEAT = 3;
-/** Vertex colours: tops are the brightest surfaces; walls fall from SIDE_TOP at the top edge to SIDE_LOW, SIDE_FALL metres lower; bottoms are darkest. */
+/**
+ * Vertex colours: tops are the brightest surfaces; walls fall from SIDE_TOP at the top edge to SIDE_LOW, SIDE_FALL metres lower;
+ * bottoms are darkest. These are the tones of a wall the sun does not reach; a wall that faces the sun is cut further (SUN_FACE).
+ */
 export const TOP_TONE = 1;
 export const SIDE_TOP_TONE = 0.6;
 export const SIDE_LOW_TONE = 0.35;
 export const SIDE_FALL = 20;
 export const BOTTOM_TONE = 0.3;
+/**
+ * The sun is 12 degrees up, so a wall that faces it takes about four times the light of a top (the kit's own pieces say the same:
+ * art/blender/gen_floor.py). At 0.6 alone a sunlit wall was brighter than the paving (measured: 1.2 to 1.5 times). A wall that
+ * gets the sun (exposure SUN_FULL or more: the face towards the south-west gets 0.87, the one towards the north-west 0.5) has its
+ * tone cut to SUN_FACE of that; in between the cut is smooth, and a wall in shade keeps its tone. The sunlit walls then come out
+ * at about two thirds of the paving, and the walls in shade are the darker ones, as the brief asks.
+ */
+export const SUN_FACE = 0.3;
+export const SUN_FULL = 0.5;
+/** The horizontal unit vector towards the sun (look.ts). */
+const SUN_H = (() => {
+  const l = Math.hypot(LOOK.sunDir.x, LOOK.sunDir.z);
+  return [LOOK.sunDir.x / l, LOOK.sunDir.z / l] as const;
+})();
+/** A wall of a group that turns about y has no fixed side to the sun: it gets the mean exposure of the four sides of a box. */
+export const TURNING_EXPOSURE = (Math.abs(SUN_H[0]) + Math.abs(SUN_H[1])) / 4;
+/**
+ * The exposure of the walls of a box in a turn group (undefined: one that does not turn, which uses each wall's own). About y the
+ * walls stay walls: the mean. About x or z a wall becomes a top or an underside, such as the walking face of a lowered drawbridge,
+ * which is a wall of the box at state 0 and cannot be both: it keeps the tone it had (0.6, no cut) rather than go darker still.
+ */
+export const turningExposure = (axis: 'x' | 'y' | 'z'): number => (axis === 'y' ? TURNING_EXPOSURE : 0);
+/** Paving tops are cut at every PAVING_CELL metres of the texture's own repeat (the kit's slab_top is cut 8 x 8 in a 4 m cell), so the colour can vary by place. */
+export const PAVING_CELL = 2;
+/** A mass whose top is more than STOREY_FROM metres above the haze level (y = 0) and which is at least STOREY_MIN tall gets storeys: bands, and for stone a cornice. */
+export const STOREY_FROM = 10;
+export const STOREY_MIN = 3;
+/** Storey bands: one every STOREY_HEIGHT metres below the top, BAND_H tall and BAND_OUT proud, in BAND_TONE of the wall's tone there. */
+export const STOREY_HEIGHT = 6;
+export const BAND_H = 0.25;
+export const BAND_OUT = 0.12;
+export const BAND_TONE = 0.75;
+/** The stone cornice along the top edge. */
+export const CORNICE_H = 0.4;
+export const CORNICE_OUT = 0.2;
+/** The game's brass for boxes that look 'brass' (arms, shutters, poles) is this much darker than its colour: the gilt stays the brightest accent. */
+export const BRASS_TONE = 0.7;
 /** A box reaching down to this height (its min y) is a tower or a wall: it is drawn down to the background city's ground. */
 export const TALL_FROM = -20;
 export const GROUND = GROUND_Y;
@@ -110,6 +151,8 @@ export function uvOffset(id: string): [number, number] {
   return [a, (h & 0xffff) / 0x10000];
 }
 
+type RGB = readonly [number, number, number];
+
 export class Acc {
   readonly pos: number[] = [];
   readonly nor: number[] = [];
@@ -117,14 +160,15 @@ export class Acc {
   readonly col: number[] = [];
   readonly idx: number[] = [];
 
-  /** A quad, counter-clockwise seen from outside (the normal's side). */
-  quad(p: readonly V3[], n: V3, uv: readonly (readonly [number, number])[], tone: readonly number[]): void {
+  /** A quad, counter-clockwise seen from outside (the normal's side). `tint` multiplies the tone per vertex (the paving's colour variation). */
+  quad(p: readonly V3[], n: V3, uv: readonly (readonly [number, number])[], tone: readonly number[], tint?: readonly RGB[]): void {
     const base = this.pos.length / 3;
     for (let i = 0; i < 4; i++) {
       this.pos.push(p[i][0], p[i][1], p[i][2]);
       this.nor.push(n[0], n[1], n[2]);
       this.uv.push(uv[i][0], uv[i][1]);
-      this.col.push(tone[i], tone[i], tone[i]);
+      const t = tint?.[i] ?? [1, 1, 1];
+      this.col.push(tone[i] * t[0], tone[i] * t[1], tone[i] * t[2]);
     }
     this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
@@ -144,59 +188,203 @@ export class Acc {
   }
 }
 
-/** The tone of a wall at height y under a top edge at `top`. */
-export const wallTone = (top: number, y: number): number => SIDE_TOP_TONE + (SIDE_LOW_TONE - SIDE_TOP_TONE) * Math.min(1, Math.max(0, (top - y) / SIDE_FALL));
+/** How squarely a face with this (horizontal) normal faces the sun: 0 when it turns away from it, 1 when it looks straight at it. */
+export const sunExposure = (n: V3): number => Math.max(0, n[0] * SUN_H[0] + n[2] * SUN_H[1]);
+
+/** The tone of a wall at height y under a top edge at `top`, for a face with exposure `e` to the sun (see SUN_FACE). */
+export const wallTone = (top: number, y: number, e = 0): number => {
+  const t = Math.min(1, Math.max(0, e / SUN_FULL));
+  const cut = 1 - (1 - SUN_FACE) * t * t * (3 - 2 * t);
+  return (SIDE_TOP_TONE + (SIDE_LOW_TONE - SIDE_TOP_TONE) * Math.min(1, Math.max(0, (top - y) / SIDE_FALL))) * cut;
+};
 
 /**
- * Add one box to the accumulators: its top to `paving` when the box is paving and to `stone` otherwise; every other face to
- * `stone`. `drawMin` draws it lower than it is (a support). UVs are box-projected in metres on each face's plane, so a
- * texture keeps its size on every box and runs on across a big face.
+ * The colour variation of the paving at a place: the same broad and fine noise as the kit's `tintPaving` (src/game/kit.ts) for
+ * areas 1 and 2, without its walking line. Patches a few metres across, up to 13 % darker, a touch warmer where they are light.
  */
-export function addBox(paving: Acc, stone: Acc, b: BoxDef, drawMin: number = b.min[1]): void {
+export function pavingTint(x: number, z: number): RGB {
+  const broad = noise(x / 5.3 + 11.2, z / 5.3 - 4.7);
+  const fine = noise(x / 1.7 - 3.1, z / 1.7 + 8.9);
+  const v = 1 - 0.09 * broad - 0.04 * fine;
+  return [v, v * (0.985 + 0.015 * (1 - broad)), v * (0.965 + 0.035 * (1 - broad))];
+}
+
+/** The cut lines of the span [a, b] where a texture with this offset has a cell edge (every PAVING_CELL metres of its repeat), with a and b at the ends. */
+export function cutLines(a: number, b: number, offset: number): number[] {
+  const out = [a];
+  for (let k = Math.floor((a + offset * PAVING_REPEAT) / PAVING_CELL) + 1; ; k++) {
+    const p = k * PAVING_CELL - offset * PAVING_REPEAT;
+    if (p > b - 1e-6) break;
+    if (p > a + 1e-6) out.push(p);
+  }
+  out.push(b);
+  return out;
+}
+
+/** What `addBox` fills: a mesh per material. Paving tops (and the tops of stone boxes), stone walls and undersides, and the three metals. */
+export interface BoxSets {
+  paving: Acc;
+  stone: Acc;
+  gilt: Acc;
+  dark: Acc;
+  brass: Acc;
+}
+export const newSets = (): BoxSets => ({ paving: new Acc(), stone: new Acc(), gilt: new Acc(), dark: new Acc(), brass: new Acc() });
+export type BoxMeshes = { [K in keyof BoxSets]: THREE.BufferGeometry | null };
+
+export interface AddOptions {
+  /** Draw the storeys (bands, and a cornice on stone) of the tall masses: static boxes only. */
+  storeys?: boolean;
+  /** The box belongs to a group that turns about this axis: its walls have no fixed side to the sun (see `turningExposure`). */
+  turning?: 'x' | 'y' | 'z';
+}
+
+/**
+ * A box gets storeys when its top is more than STOREY_FROM above the haze level and it stands STOREY_MIN or more above its drawn
+ * bottom. A stone mass gets the bands and the cornice. A paving mass (the level's roofs) gets the bands only: the kit's cornice
+ * is already on its top edge. (Bands on the stone look alone left the level's rooftops, which are paving masses, as bare slabs.)
+ */
+export function hasStoreys(b: BoxDef, drawMin: number = b.min[1]): 'stone' | 'paving' | null {
+  const look = b.look ?? 'stone';
+  if ((look !== 'stone' && look !== 'paving') || b.max[1] <= STOREY_FROM || b.max[1] - drawMin < STOREY_MIN) return null;
+  return look;
+}
+
+interface Rect {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
+/** The four sides of a rectangle, as seen from outside: left and right ends, the normal, and the u of each end (the texture runs along the side). */
+const sidesOf = (r: Rect) =>
+  [
+    { l: [r.x1, r.z1], r: [r.x1, r.z0], n: [1, 0, 0] as V3, ul: -r.z1, ur: -r.z0 },
+    { l: [r.x0, r.z0], r: [r.x0, r.z1], n: [-1, 0, 0] as V3, ul: r.z0, ur: r.z1 },
+    { l: [r.x0, r.z1], r: [r.x1, r.z1], n: [0, 0, 1] as V3, ul: r.x0, ur: r.x1 },
+    { l: [r.x1, r.z0], r: [r.x0, r.z0], n: [0, 0, -1] as V3, ul: -r.x1, ur: -r.x0 },
+  ] as const;
+
+/**
+ * Add one box to the sets. Stone and paving boxes: the top to `paving` (every walkable top is paving, the brief's material for
+ * the walkable face; cut into cells that carry the colour variation), the walls and the underside to `stone`; a tall stone box also
+ * gets its storeys. Boxes that look 'gilt', 'dark' or 'brass' are drawn whole in that metal. `drawMin` draws it lower than it is
+ * (a support). UVs are box-projected in metres on each face's plane, so a texture keeps its size on every box and runs on across
+ * a big face.
+ */
+export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: AddOptions = {}): void {
   const [x0, y0, z0] = [b.min[0], drawMin, b.min[2]];
   const [x1, y1, z1] = b.max;
   const [ou, ov] = uvOffset(b.id);
-  const top = b.look === 'paving' ? paving : stone;
-  const rt = b.look === 'paving' ? PAVING_REPEAT : STONE_REPEAT;
   const rs = STONE_REPEAT;
-  // top (+y) and bottom (-y)
-  top.quad(
-    [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], [0, 1, 0],
-    [[x0 / rt + ou, z0 / rt + ov], [x0 / rt + ou, z1 / rt + ov], [x1 / rt + ou, z1 / rt + ov], [x1 / rt + ou, z0 / rt + ov]], [TOP_TONE, TOP_TONE, TOP_TONE, TOP_TONE],
-  );
+  const r: Rect = { x0, x1, z0, z1 };
+  const look = b.look ?? 'stone';
+  if (look === 'gilt' || look === 'dark' || look === 'brass') {
+    wholeBox(sets[look], r, y0, y1, ou, ov);
+    return;
+  }
+  // top: cells of PAVING_CELL metres on the texture's own repeat, each corner with the tint of its place
+  const xs = cutLines(x0, x1, ou);
+  const zs = cutLines(z0, z1, ov);
+  const rt = PAVING_REPEAT;
+  const up = (x: number, z: number): [number, number] => [x / rt + ou, z / rt + ov];
+  for (let i = 0; i + 1 < xs.length; i++)
+    for (let j = 0; j + 1 < zs.length; j++) {
+      const [xa, xb, za, zb] = [xs[i], xs[i + 1], zs[j], zs[j + 1]];
+      sets.paving.quad(
+        [[xa, y1, za], [xa, y1, zb], [xb, y1, zb], [xb, y1, za]], [0, 1, 0],
+        [up(xa, za), up(xa, zb), up(xb, zb), up(xb, za)], [TOP_TONE, TOP_TONE, TOP_TONE, TOP_TONE],
+        [pavingTint(xa, za), pavingTint(xa, zb), pavingTint(xb, zb), pavingTint(xb, za)],
+      );
+    }
+  const stone = sets.stone;
   stone.quad(
     [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0],
     [[x0 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z1 / rs + ov], [x0 / rs + ou, z1 / rs + ov]], [BOTTOM_TONE, BOTTOM_TONE, BOTTOM_TONE, BOTTOM_TONE],
   );
   // the four walls, in rows (the tone is a straight fall over SIDE_FALL metres, so a row ends there)
+  const e = (n: V3) => (o.turning ? turningExposure(o.turning) : sunExposure(n));
   const rows = [y1];
   if (y0 < y1 - SIDE_FALL) rows.push(y1 - SIDE_FALL);
   rows.push(y0);
-  // (left and right as seen from outside, and the normal)
-  const walls: { l: readonly [number, number]; r: readonly [number, number]; n: V3; ul: number; ur: number }[] = [
-    { l: [x1, z1], r: [x1, z0], n: [1, 0, 0], ul: -z1, ur: -z0 },
-    { l: [x0, z0], r: [x0, z1], n: [-1, 0, 0], ul: z0, ur: z1 },
-    { l: [x0, z1], r: [x1, z1], n: [0, 0, 1], ul: x0, ur: x1 },
-    { l: [x1, z0], r: [x0, z0], n: [0, 0, -1], ul: -x1, ur: -x0 },
-  ];
-  for (const w of walls)
+  walls(stone, r, rows, (n, y) => wallTone(y1, y, e(n)), ou, ov);
+  const kind = o.storeys ? hasStoreys(b, drawMin) : null;
+  if (kind) storeys(sets, r, y0, y1, e, ou, ov, kind === 'stone');
+}
+
+/** The side faces of a rectangle, from row to row; `tone(n, y)` is the vertex tone of a face at height y. */
+function walls(acc: Acc, r: Rect, rows: readonly number[], tone: (n: V3, y: number) => number, ou: number, ov: number): void {
+  const rs = STONE_REPEAT;
+  for (const w of sidesOf(r))
     for (let k = 0; k + 1 < rows.length; k++) {
       const hi = rows[k];
       const lo = rows[k + 1];
-      stone.quad(
+      acc.quad(
         [[w.l[0], lo, w.l[1]], [w.r[0], lo, w.r[1]], [w.r[0], hi, w.r[1]], [w.l[0], hi, w.l[1]]], w.n,
         [[w.ul / rs + ou, -lo / rs + ov], [w.ur / rs + ou, -lo / rs + ov], [w.ur / rs + ou, -hi / rs + ov], [w.ul / rs + ou, -hi / rs + ov]],
-        [wallTone(y1, lo), wallTone(y1, lo), wallTone(y1, hi), wallTone(y1, hi)],
+        [tone(w.n, lo), tone(w.n, lo), tone(w.n, hi), tone(w.n, hi)],
       );
     }
 }
 
-/** The merged geometry of a set of boxes: paving tops, and everything else (null where a set has none). */
-export function boxGeometries(boxes: readonly BoxDef[], drawMin: (b: BoxDef) => number = (b) => b.min[1]): { paving: THREE.BufferGeometry | null; stone: THREE.BufferGeometry | null } {
-  const paving = new Acc();
-  const stone = new Acc();
-  for (const b of boxes) addBox(paving, stone, b, drawMin(b));
-  return { paving: paving.empty ? null : paving.geometry(), stone: stone.empty ? null : stone.geometry() };
+/** A flat face of a rectangle at height y, facing up or down. */
+function lid(acc: Acc, q: Rect, y: number, up: boolean, tone: number, ou: number, ov: number): void {
+  const rs = STONE_REPEAT;
+  const ps: V3[] = up ? [[q.x0, y, q.z0], [q.x0, y, q.z1], [q.x1, y, q.z1], [q.x1, y, q.z0]] : [[q.x0, y, q.z0], [q.x1, y, q.z0], [q.x1, y, q.z1], [q.x0, y, q.z1]];
+  acc.quad(ps, [0, up ? 1 : -1, 0], ps.map((p) => [p[0] / rs + ou, p[2] / rs + ov] as const), [tone, tone, tone, tone]);
+}
+
+/** A closed box in one metal: six faces at tone 1 (the metal's material takes no vertex colours). */
+function wholeBox(acc: Acc, r: Rect, y0: number, y1: number, ou: number, ov: number): void {
+  lid(acc, r, y1, true, 1, ou, ov);
+  lid(acc, r, y0, false, 1, ou, ov);
+  walls(acc, r, [y1, y0], () => 1, ou, ov);
+}
+
+/**
+ * Storeys for a tall stone box (visual only: the collider stays the box). A band every STOREY_HEIGHT metres down from the top, down
+ * to the drawn bottom: BAND_H tall, BAND_OUT proud on all four sides, in BAND_TONE of the wall's tone there. A cornice along the top
+ * edge: CORNICE_H tall, CORNICE_OUT proud, its top a ring of paving (a hair under the box's top, so that a neighbour's top hides it)
+ * and its underside closing it. All of it goes into the box's own meshes: no draw call is added.
+ */
+function storeys(sets: BoxSets, r: Rect, y0: number, y1: number, e: (n: V3) => number, ou: number, ov: number, cornice: boolean): void {
+  const grow = (d: number): Rect => ({ x0: r.x0 - d, x1: r.x1 + d, z0: r.z0 - d, z1: r.z1 + d });
+  // the bands: closed boxes (what lies inside the wall is never seen)
+  const bands = grow(BAND_OUT);
+  for (let k = 1; ; k++) {
+    const hi = y1 - STOREY_HEIGHT * k;
+    const lo = hi - BAND_H;
+    if (lo < y0 + 1) break;
+    walls(sets.stone, bands, [hi, lo], (n, y) => wallTone(y1, y, e(n)) * BAND_TONE, ou, ov);
+    lid(sets.stone, bands, hi, true, SIDE_TOP_TONE, ou, ov);
+    lid(sets.stone, bands, lo, false, BOTTOM_TONE, ou, ov);
+  }
+  if (!cornice) return;
+  // the cornice
+  const c = grow(CORNICE_OUT);
+  walls(sets.stone, c, [y1, y1 - CORNICE_H], (n, y) => wallTone(y1, y, e(n)), ou, ov);
+  lid(sets.stone, c, y1 - CORNICE_H, false, BOTTOM_TONE, ou, ov);
+  const top = y1 - 0.01;
+  const rt = PAVING_REPEAT;
+  const ring: Rect[] = [
+    { x0: c.x0, x1: c.x1, z0: c.z0, z1: r.z0 },
+    { x0: c.x0, x1: c.x1, z0: r.z1, z1: c.z1 },
+    { x0: c.x0, x1: r.x0, z0: r.z0, z1: r.z1 },
+    { x0: r.x1, x1: c.x1, z0: r.z0, z1: r.z1 },
+  ];
+  for (const q of ring) {
+    const ps: V3[] = [[q.x0, top, q.z0], [q.x0, top, q.z1], [q.x1, top, q.z1], [q.x1, top, q.z0]];
+    sets.paving.quad(ps, [0, 1, 0], ps.map((p) => [p[0] / rt + ou, p[2] / rt + ov] as const), [TOP_TONE, TOP_TONE, TOP_TONE, TOP_TONE], ps.map((p) => pavingTint(p[0], p[2])));
+  }
+}
+
+/** The merged geometry of a set of boxes, one per material (null where a set has none). */
+export function boxGeometries(boxes: readonly BoxDef[], drawMin: (b: BoxDef) => number = (b) => b.min[1], o: AddOptions = {}): BoxMeshes {
+  const sets = newSets();
+  for (const b of boxes) addBox(sets, b, drawMin(b), o);
+  const geo = (a: Acc) => (a.empty ? null : a.geometry());
+  return { paving: geo(sets.paving), stone: geo(sets.stone), gilt: geo(sets.gilt), dark: geo(sets.dark), brass: geo(sets.brass) };
 }
 
 // --- cornices (pure) ------------------------------------------------------------------------------------------------------
@@ -209,9 +397,12 @@ const CORNICE_LEN = 4;
  * against the edge, turned to the side the edge is on. An edge another box stands against (flush) has none.
  * `corner_outer` closes the corners where two cornices meet.
  */
-export function corniceMatrices(b: BoxDef, flush: (x: number, y: number, z: number) => boolean): { edges: THREE.Matrix4[]; corners: THREE.Matrix4[] } {
+export function corniceMatrices(b: BoxDef, flush: (x: number, y: number, z: number) => boolean): { edges: THREE.Matrix4[]; corners: THREE.Matrix4[]; edgeTurns: number[]; cornerTurns: number[] } {
   const edges: THREE.Matrix4[] = [];
   const corners: THREE.Matrix4[] = [];
+  /** The quarter turns of each piece (0 north, 1 east, 2 south, 3 west; a corner by the turn of its first side): what colours it. */
+  const edgeTurns: number[] = [];
+  const cornerTurns: number[] = [];
   const y = b.max[1];
   const [x0, z0] = [b.min[0], b.min[2]];
   const [x1, z1] = [b.max[0], b.max[2]];
@@ -234,6 +425,7 @@ export function corniceMatrices(b: BoxDef, flush: (x: number, y: number, z: numb
       const inward = { N: 2, S: -2, E: -2, W: 2 }[s];
       const m = alongX ? place('edge_cornice', mid, y, edgeAt + inward, turns, len / CORNICE_LEN, 1) : place('edge_cornice', edgeAt + inward, y, mid, turns, 1, len / CORNICE_LEN);
       edges.push(m.matrix);
+      edgeTurns.push(turns);
     }
     open[s] = any;
   };
@@ -243,13 +435,42 @@ export function corniceMatrices(b: BoxDef, flush: (x: number, y: number, z: numb
   side('W');
   // a corner between sides s and the next one clockwise: turns k, the cell's centre 2 m in from both
   const corner = (k: number, ok: boolean, cx: number, cz: number) => {
-    if (ok) corners.push(place('corner_outer', cx, y, cz, k).matrix);
+    if (!ok) return;
+    corners.push(place('corner_outer', cx, y, cz, k).matrix);
+    cornerTurns.push(k);
   };
   corner(0, open.N && open.E, x1 - 2, z0 + 2);
   corner(1, open.E && open.S, x1 - 2, z1 - 2);
   corner(2, open.S && open.W, x0 + 2, z1 - 2);
   corner(3, open.W && open.N, x0 + 2, z0 + 2);
-  return { edges, corners };
+  return { edges, corners, edgeTurns, cornerTurns };
+}
+
+/** The outward normals of the four sides of a box, by quarter turns from north. */
+const SIDE_NORMALS: readonly V3[] = [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
+
+/**
+ * The colour factor of a kit cornice piece for its side (the kit bakes the same 0.6 into its upright faces as the boxes' walls
+ * have, so it needs the same cut where the sun hits: without it the cornice was the brightest vertical band, as bright as the
+ * paving). A corner is the mean of its two sides. `turning`: the axis of the group it is in, which has no fixed side to the sun.
+ */
+export function corniceTint(turn: number, corner: boolean, turning?: 'x' | 'y' | 'z'): number {
+  const cut = (side: number) => wallTone(0, 0, turning ? turningExposure(turning) : sunExposure(SIDE_NORMALS[((side % 4) + 4) % 4])) / SIDE_TOP_TONE;
+  return corner ? (cut(turn) + cut(turn + 1)) / 2 : cut(turn);
+}
+
+/** Instanced kit cornices, each coloured for the side it stands on. */
+function corniceMeshes(kit: Kit, c: { edges: THREE.Matrix4[]; corners: THREE.Matrix4[]; edgeTurns: number[]; cornerTurns: number[] }, turning?: 'x' | 'y' | 'z'): THREE.InstancedMesh[] {
+  const color = new THREE.Color();
+  const tinted = (piece: string, matrices: THREE.Matrix4[], factor: (i: number) => number) =>
+    kit.instances(piece, matrices).map((mesh) => {
+      for (let i = 0; i < matrices.length; i++) mesh.setColorAt(i, color.setScalar(factor(i)));
+      return mesh;
+    });
+  return [
+    ...tinted('edge_cornice', c.edges, (i) => corniceTint(c.edgeTurns[i], false, turning)),
+    ...tinted('corner_outer', c.corners, (i) => corniceTint(c.cornerTurns[i], true, turning)),
+  ];
 }
 
 // --- origami crane (pure) -------------------------------------------------------------------------------------------------
@@ -363,6 +584,8 @@ export class LevelView {
   readonly gilt: THREE.MeshStandardMaterial;
   private readonly o: ViewOptions;
   private readonly bronze: THREE.MeshStandardMaterial;
+  /** The material of each mesh `boxGeometries` makes. */
+  private readonly boxMaterials: { [K in keyof BoxMeshes]: THREE.MeshStandardMaterial };
   private readonly holders = new Map<string, THREE.Group>();
   private readonly ringSets: RingSet[] = [];
   private ringKeystones = -1;
@@ -398,12 +621,18 @@ export class LevelView {
     const stone = own(kit?.material('M_stone'), M.slabSide, true);
     this.gilt = own(kit?.material('M_gilt'), M.brass, false);
     this.bronze = own(kit?.material('M_bronze_dark') ?? kit?.material('M_bronze_trim'), M.slate, false);
+    // The boxes' looks: stone and paving boxes are drawn in the kit's paving (tops) and stone (walls); 'gilt' is the kit's gilt (so
+    // the spire's crown takes the sky like the rings), 'dark' its dark bronze, 'brass' the game's brass (a darker gold than the
+    // gilt: it has no extra reflection of the sky, so the gilt stays the brightest accent).
+    const brass = own(M.brass, M.brass, false);
+    brass.color.multiplyScalar(BRASS_TONE);
+    this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass };
 
-    // static boxes: two meshes (paving tops, everything else); supports reach down to the city's ground
+    // static boxes: a mesh per material (paving tops, stone walls, and the metals that are used); supports reach down to the city's ground
     const statics = level.boxes.filter((b) => b.group === undefined);
     const { tall, piers } = o.plan;
-    const g = boxGeometries(statics, (b) => (tall.has(b.id) ? Math.min(GROUND, b.min[1]) : b.min[1]));
-    this.addBoxMeshes(this.root, g, paving, stone);
+    const g = boxGeometries(statics, (b) => (tall.has(b.id) ? Math.min(GROUND, b.min[1]) : b.min[1]), { storeys: true });
+    this.addBoxMeshes(this.root, g);
 
     // piers under the thin platforms (instanced kit pieces)
     if (kit) {
@@ -414,15 +643,16 @@ export class LevelView {
       // cornices along the top edges of the paving boxes
       const flush = (x: number, y: number, z: number) =>
         statics.some((s) => x > s.min[0] && x < s.max[0] && z > s.min[2] && z < s.max[2] && y > s.min[1] && y <= s.max[1] + 0.05);
-      const edges: THREE.Matrix4[] = [];
-      const corners: THREE.Matrix4[] = [];
+      const all = { edges: [] as THREE.Matrix4[], corners: [] as THREE.Matrix4[], edgeTurns: [] as number[], cornerTurns: [] as number[] };
       for (const b of statics) {
         if (b.look !== 'paving') continue;
         const c = corniceMatrices(b, flush);
-        edges.push(...c.edges);
-        corners.push(...c.corners);
+        all.edges.push(...c.edges);
+        all.corners.push(...c.corners);
+        all.edgeTurns.push(...c.edgeTurns);
+        all.cornerTurns.push(...c.cornerTurns);
       }
-      for (const mesh of [...kit.instances('edge_cornice', edges), ...kit.instances('corner_outer', corners)]) this.root.add(mesh);
+      for (const mesh of corniceMeshes(kit, all)) this.root.add(mesh);
     }
 
     // groups: one holder each, its transform set from the world every step; their boxes are drawn where they are at state 0
@@ -433,18 +663,19 @@ export class LevelView {
       this.holders.set(gd.id, holder);
       this.root.add(holder);
       const boxes = level.boxes.filter((b) => b.group === gd.id);
-      this.addBoxMeshes(holder, boxGeometries(boxes), paving, stone);
+      this.addBoxMeshes(holder, boxGeometries(boxes, undefined, { turning: gd.kind === 'turn' ? gd.axis : undefined }));
       if (kit) {
         const flushNone = () => false;
-        const edges: THREE.Matrix4[] = [];
-        const corners: THREE.Matrix4[] = [];
+        const all = { edges: [] as THREE.Matrix4[], corners: [] as THREE.Matrix4[], edgeTurns: [] as number[], cornerTurns: [] as number[] };
         for (const b of boxes) {
           if (b.look !== 'paving') continue;
           const c = corniceMatrices(b, flushNone);
-          edges.push(...c.edges);
-          corners.push(...c.corners);
+          all.edges.push(...c.edges);
+          all.corners.push(...c.corners);
+          all.edgeTurns.push(...c.edgeTurns);
+          all.cornerTurns.push(...c.cornerTurns);
         }
-        for (const mesh of [...kit.instances('edge_cornice', edges), ...kit.instances('corner_outer', corners)]) holder.add(mesh);
+        for (const mesh of corniceMeshes(kit, all, gd.kind === 'turn' ? gd.axis : undefined)) holder.add(mesh);
       }
       // the blocked flash: a box a little larger than each of the group's, shown for a moment after a refusal
       const flash = new THREE.Group();
@@ -527,10 +758,11 @@ export class LevelView {
 
   // --- building ---------------------------------------------------------------------------------------------------------
 
-  private addBoxMeshes(parent: THREE.Object3D, g: { paving: THREE.BufferGeometry | null; stone: THREE.BufferGeometry | null }, paving: THREE.Material, stone: THREE.Material): void {
-    for (const [geometry, material] of [[g.paving, paving], [g.stone, stone]] as const) {
+  private addBoxMeshes(parent: THREE.Object3D, g: BoxMeshes): void {
+    for (const key of ['paving', 'stone', 'gilt', 'dark', 'brass'] as const) {
+      const geometry = g[key];
       if (!geometry) continue;
-      const mesh = new THREE.Mesh(geometry, material);
+      const mesh = new THREE.Mesh(geometry, this.boxMaterials[key]);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       parent.add(mesh);
