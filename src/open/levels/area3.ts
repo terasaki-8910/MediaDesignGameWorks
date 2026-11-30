@@ -15,7 +15,7 @@
 // Placement: a tall mass is a box whose bottom is at y = -40 (the renderer carries it down to the city); a thin deck gets
 //   piers from the renderer; a pole or a chimney stands on a roof. The footprint stays within x -125..125, z -107.5..92.5.
 // Box coordinates are for state index 0 of their group (every group below starts at index `initial`, which is 0 where noted).
-import type { AnchorDef, BoxDef, GoalDef, GroupDef, HandleDef, LevelDef, ObjectiveDef } from '../types.ts';
+import type { AnchorDef, BoxDef, GoalDef, GroupDef, HandleDef, LevelDef, ObjectiveDef, V3 } from '../types.ts';
 import { block, deck, L, mass, part, stairZ, v, type Part } from './area3-kit.ts';
 
 /** How many keystones the finished area has. Only k_nw and k_se exist yet (SW and NE come in the second run). */
@@ -346,17 +346,17 @@ function quarterSE(): Part {
 //   W   a walk gap: the landing has a 3.5 m gap before the corner (a walking jump crosses 4.0 m)
 //   S   a sprint gap on narrow treads: no flight, treads 1.6 m wide, a 6 m gap in the middle of the side (6 m at the same height: sprint only)
 //   K   a clock: no flight; a block slides along the side and lifts 4.5 m (10 m between the corners: nothing else crosses)
-//   X1  a swing corner, first side: a flight, then nothing: the landing and the corner are missing
-//   X2  a swing corner, second side: no flight and its first 8 m are missing; a landing in its second half
+//   X   a swing: no flight; the 10 m between the corners are missing, and a ring hangs from an outrigger over the middle of the gap
+//       (a pendulum cannot turn the 90 degrees round the shaft's corner, so the swing runs straight along a side)
 // Only the first flight (side 0) is a turn group, folded up against the plaza until the handle at the base is turned (it needs the four
 // keystones): without it the first landing is 4.5 m above the plaza, and nothing else lets the player onto the helix. A fall from a broken
 // section lands on the loop below, which is solid under every gap (tests/open/area3-spire.test.ts drops the player from every gap).
 // The crown (85) is above the last landing (78): a zip-mantle on the crown's face takes the player up.
 // =====================================================================================================================
 
-export type SpireSection = 'p' | 'W' | 'S' | 'K' | 'X1' | 'X2';
+export type SpireSection = 'p' | 'W' | 'S' | 'K' | 'X';
 /** The 20 sides, in the order they are climbed. */
-export const SPIRE_SIDES: SpireSection[] = ['p', 'S', 'p', 'W', 'S', 'p', 'X1', 'X2', 'p', 'p', 'p', 'W', 'K', 'p', 'X1', 'X2', 'p', 'p', 'p', 'p'];
+export const SPIRE_SIDES: SpireSection[] = ['p', 'W', 'p', 'p', 'S', 'p', 'X', 'p', 'p', 'p', 'p', 'W', 'p', 'K', 'S', 'p', 'X', 'p', 'p', 'p'];
 /** The ring, the flights and the decks of the helix (metres). */
 export const SPIRE = { lo: 5, hi: 8, rise: 4.5, steps: 10, tread: 0.5, plaza: 6, stepThick: 1.2, deckThick: 1.5, narrow: 1.6, walkGap: 3.5, sprintGap: 6, shuttle: 3, dock: 0.3 };
 /** Which way the helix goes along side k (a unit step in x, z). */
@@ -366,7 +366,7 @@ export function spireHeights(): number[] {
   const out: number[] = [];
   let h = SPIRE.plaza;
   for (const s of SPIRE_SIDES) {
-    if (s === 'p' || s === 'W' || s === 'X1' || s === 'K') h += SPIRE.rise;
+    if (s === 'p' || s === 'W' || s === 'K') h += SPIRE.rise;
     out.push(Math.round(h * 1e6) / 1e6);
   }
   return out;
@@ -388,6 +388,10 @@ export function spireRect(side: number, t0: number, t1: number, w0 = SPIRE.lo, w
 
 /** The plaza-level pivot of the first flight (the low end of its lowest step) and the handle that turns it. */
 const SP_PIVOT = v(-8, 6, 6.5);
+/** How high over the landing the swing rings hang (the beam of the outrigger is 0.5 m above). */
+const RING_UP = 6.5;
+/** The height of the rails along the outer edge of the helix (m). */
+const RAIL = 1.7;
 
 function spire(): Part {
   const boxes: BoxDef[] = [];
@@ -398,15 +402,25 @@ function spire(): Part {
   const { rise, steps, tread, stepThick, deckThick, narrow } = SPIRE;
   const riser = rise / steps;
   const id2 = (n: number): string => String(n).padStart(2, '0');
-  const heights = spireHeights();
 
   let h = SPIRE.plaza;
   SPIRE_SIDES.forEach((sec, s) => {
     const side = s % 4;
+    let rails = 0;
+    /** A rail along the outer edge (a 0.3 m wall of 1.7 m: above the 1.55 m a walking player mantles, so that nobody leaves the helix by accident), from loop 1 up. */
+    const rail = (t0: number, t1: number, y0: number, y1: number, w0 = SPIRE.hi - 0.3): void => {
+      if (s < 4) return;
+      const r = spireRect(side, t0, t1, w0, SPIRE.hi + 0.02); // 2 cm proud of the deck, so that the two faces do not fight
+      boxes.push(block(`sp_${id2(s)}_r${++rails}`, r.x0, r.x1, y0, y1, r.z0, r.z1, { look: 'stone' }));
+    };
     /** A landing piece at the current height. */
-    const piece = (name: string, t0: number, t1: number, w1 = SPIRE.hi): void => {
+    const piece = (name: string, t0: number, t1: number, w1 = SPIRE.hi, railed = true): void => {
       const r = spireRect(side, t0, t1, SPIRE.lo, w1);
       boxes.push(block(`sp_${id2(s)}_${name}`, r.x0, r.x1, h - deckThick, h, r.z0, r.z1, { look: 'stone' }));
+      if (w1 === SPIRE.hi && railed) {
+        rail(t0, t1, h, h + RAIL);
+        if (t1 === 8) rail(8 - 0.3, 8.02, h, h + RAIL, SPIRE.lo); // the corner's far edge
+      }
     };
     /** A flight of `steps` steps from t0 along the way up; the first flight is the turn group. */
     const flight = (t0: number): void => {
@@ -416,12 +430,29 @@ function spire(): Part {
         const first = s === 0;
         boxes.push(block(`sp_${id2(s)}_f${id2(i)}`, r.x0, r.x1, first ? SPIRE.plaza : top - stepThick, top, r.z0, r.z1, { look: 'stone', ...(first ? { group: 'g_sp' } : {}) }));
       }
+      // the rail along the outside of the flight: three walls, each as high as its steps
+      for (const [a, b] of [[1, 4], [5, 7], [8, 10]]) rail(t0 + tread * (a - 1), t0 + tread * b, h + riser * a, h + riser * b + RAIL);
       h += rise;
     };
     switch (sec) {
       case 'p':
         flight(s === 0 ? -8 : -5);
-        piece('a', s === 0 ? -3 : 0, 8);
+        if (s === SPIRE_SIDES.length - 1) {
+          // the last landing: its corner has no rail, because the zip to the crown leaves over it, and a balcony 2 m out beyond the crown's edge (a zip from under
+          // the crown's overhang would clip its face): the ring hangs over the balcony, so the zip arrives from outside, like the others
+          piece('a', 0, 8, SPIRE.hi, false);
+          rail(0, 5, h, h + RAIL);
+          boxes.push(block('sp_19_bal', -8, -5, h - deckThick, h, 8, 10, { look: 'stone', label: L('尖塔のバルコニー', 'Spire balcony') }));
+          boxes.push(block('sp_19_balr1', -8, -7.7, h, h + RAIL, 8, 10, { look: 'stone' }));
+          boxes.push(block('sp_19_balr2', -5.3, -5, h, h + RAIL, 8, 10, { look: 'stone' }));
+          boxes.push(block('sp_19_balr3', -7.7, -5.3, h, h + RAIL, 9.7, 10, { look: 'stone' }));
+        } else piece('a', s === 0 ? -3 : 0, 8);
+        if (s === 8) {
+          // the crane on an outrigger: a shelf (1.2 m deep) out of the shaft's south face, 2 m over the landing (head room) and 3 m up: a jump + mantle from the landing
+          const r = spireRect(side, 2, 4.5, SPIRE.lo, SPIRE.lo + 1.2);
+          boxes.push(block('sp_08_shelf', r.x0, r.x1, h + 2, h + 3, r.z0, r.z1, { look: 'brass', label: L('張り出し', 'Outrigger') }));
+          objectives.push({ id: 'c_spire', kind: 'crane', at: v(3.25, h + 4.2, 5.7), label: L('折り鶴(尖塔の張り出し)', 'Crane (spire outrigger)') });
+        }
         break;
       case 'W':
         flight(-5);
@@ -434,7 +465,6 @@ function spire(): Part {
         piece('c', 5, 8);
         break;
       case 'K': {
-        piece('c', 5, 8);
         // the shuttle: it starts 0.3 m from the first corner, its top flush with it, and ends 0.3 m from the last corner, 4.5 m higher
         const r = spireRect(side, -5 + SPIRE.dock, -5 + SPIRE.dock + SPIRE.shuttle);
         boxes.push(block(`sp_${id2(s)}_k`, r.x0, r.x1, h - 0.8, h, r.z0, r.z1, { look: 'brass', group: 'g_k', label: L('滑る足場', 'Sliding block') }));
@@ -442,17 +472,17 @@ function spire(): Part {
         const [dx, dz] = SPIRE_DIR[side];
         groups.push({ id: 'g_k', kind: 'clock', offsets: [v(0, 0, 0), v(dx * travel, rise, dz * travel)], initial: 0, periodMs: 4000, dwellMs: 2000, label: L('滑る足場', 'Sliding block') });
         h += rise;
+        piece('c', 5, 8); // the last corner is 4.5 m higher than the first
         break;
       }
-      case 'X1': {
-        flight(-5);
+      case 'X': {
+        piece('c', 5, 8);
+        // the outrigger: a beam out of the shaft's face over the middle of the gap, and the ring hung under its end (0.5 m below it)
+        const b = spireRect(side, -0.8, 0.8, SPIRE.lo, 7.4);
+        boxes.push(block(`sp_${id2(s)}_o`, b.x0, b.x1, h + RING_UP + 0.5, h + RING_UP + 1.5, b.z0, b.z1, { look: 'brass', label: L('張り出し', 'Outrigger') }));
         break;
       }
-      case 'X2':
-        piece('a', 0, 8);
-        break;
     }
-    void heights;
   });
 
   // --- the first flight is folded up: a quarter turn about its low end lays it down. Written lowered (state 0), it starts folded (state 1). ----------------------------
@@ -467,6 +497,17 @@ function spire(): Part {
     label: L('尖塔の第一の階段', 'The spire\'s first flight'),
     stateLabels: [L('下ろした階段', 'Lowered'), L('折り上げた階段', 'Folded up')],
   });
+  // the swing rings hang under the outriggers, over the middle of the 10 m gap of side 6 and of side 16 (the 1.9 m is 0.4 m inside the end of the beam)
+  const ringAt = (s: number): V3 => {
+    const c = spireRect(s % 4, 0, 0, SPIRE.lo + 1.9, SPIRE.lo + 1.9);
+    return v(c.x0, spireHeights()[s - 1] + RING_UP, c.z0);
+  };
+  // a_sp1: the swing over the 10 m gap of side 6, from its first corner to its last (28.5); range 11 m, so that the flights of the loop below cannot take it and swing over the sprint gap of side 4
+  anchors.push({ id: 'a_sp1', at: ringAt(6), range: 11, requires: 4 });
+  // a_sp2: the swing over the 10 m gap of side 16 (64.5); range 11 m, so that the landings of the loop below cannot take it and swing over the clock and the sprint gap of sides 13 and 14
+  anchors.push({ id: 'a_sp2', at: ringAt(16), range: 11, requires: 4 });
+  // a_crown: the zip-mantle onto the crown from the last landing's balcony (78): 0.4 m below the crown's edge, 0.6 m out from its south face; range 12 m, so only the last landing takes it
+  anchors.push({ id: 'a_crown', at: v(-6.5, 84.6, 8.6), face: [0, 0, 1], range: 12, requires: 4 });
   handles.push({ id: 'h_sp', at: v(-9.5, 7.3, 9.5), controls: 'g_sp', requires: 4, label: L('尖塔の把手(要石4つ)', 'Spire handle (four keystones)') });
 
   return part({ boxes, groups, handles, anchors, objectives });
