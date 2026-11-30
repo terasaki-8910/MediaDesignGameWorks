@@ -12,11 +12,11 @@ import { FACE_Z, LEDGE_THICK, NE_DOME, NE_LEDGES, R1, WALL, ledge, type NeLedge 
 import { GRAVITY, JUMP_SPEED } from '../../src/open/physics.ts';
 import type { BoxDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld } from '../../src/open/world.ts';
-import { NE_START, composeQuarters, neCraneRoute, neRoute, withoutGroups } from '../../tools/open/area3-routes-quarters.ts';
-import { climbAttempt, describe, posedWorld, pumpedSwings, soundnessRun, sweep } from './area3-helpers.ts';
+import { NE_START, neCraneRoute, neRoute, withoutGroups } from '../../tools/open/area3-routes-quarters.ts';
+import { PUMPED_REACH, climbAttempt, describe, posedWorld, pumpedSwings, soundnessRun, sweep } from './area3-helpers.ts';
 import { Sim } from './helpers.ts';
 
-const level = composeQuarters(area3);
+const level = area3;
 const box = (id: string): BoxDef => {
   const b = level.boxes.find((x) => x.id === id);
   assert.ok(b, `box ${id}`);
@@ -36,8 +36,8 @@ const q0 = ledge('ne_q0');
 
 // --- the data ---------------------------------------------------------------------------------------------------------------------
 
-test('checkLevel of area 3 with the NE quarter is clean, and the quarter stays within the footprint', () => {
-  assert.deepEqual(checkLevel(level, { keystones: 4 }), []);
+test('checkLevel of area 3 is clean, and the NE quarter stays within the footprint', () => {
+  assert.deepEqual(checkLevel(level), []);
   for (const b of level.boxes.filter((x) => x.id.startsWith('ne_'))) {
     assert.ok(b.min[0] >= 30 && b.max[0] <= 125 && b.min[2] >= -107.5 && b.max[2] <= -18, `${b.id} is inside the footprint x 30..125, z -107.5..-20`);
   }
@@ -200,11 +200,15 @@ test('ring audit: a_ne1 can be taken only from the first three ledges and the st
   for (const id of t2) assert.ok(!LOWER.some((l) => l.id === id));
 });
 
-test('ring proximity: no ring within 30 m of the near side of a gate, except the whitelisted (each with its reason)', (t) => {
+test('ring proximity: no ring within the reach of a pumped swing (36 m) of the near side of a gate, except the whitelisted (each with its reason)', (t) => {
   // each gate: where the player stands before it, and the rings that may be near with the reason
   const gates: { name: string; near: V3[]; whitelist: Record<string, string> }[] = [
-    // P's top, where the player stands before the fold R1 (the first zip ring is 33 m away and 21 m lower; the second is 38 m higher)
-    { name: 'R1 (the fold)', near: [p.x0 + 1, p.x0 + 5, p.x1 - 1].map((x) => [x, p.top, FACE_Z + 2] as V3), whitelist: {} },
+    // P's top, where the player stands before the fold R1 (the first zip ring is 34 m away and 21 m lower; the second is 38 m higher)
+    {
+      name: 'R1 (the fold)',
+      near: [p.x0 + 1, p.x0 + 5, p.x1 - 1].map((x) => [x, p.top, FACE_Z + 2] as V3),
+      whitelist: { a_ne1: 'within a pumped swing\'s reach but 21 m lower and with a range of 9 m (taken only from the first ledges and the street): the pumped swings of the test on the first zip ring reach nothing in the upper half' },
+    },
     // the last ledge: the second zip ring is the way up to the wall's top
     { name: "the wall's top (zip 2)", near: [ledge('ne_r5'), ledge('ne_r6')].flatMap((l) => [l.x0 + 1, l.x1 - 1].map((x) => [x, l.top, FACE_Z + 2] as V3)), whitelist: { a_ne2: 'the ring is the way up: its zip starts here and ends on the wall top' } },
     // the first ledge: the first zip ring is the way up to a2
@@ -216,13 +220,13 @@ test('ring proximity: no ring within 30 m of the near side of a gate, except the
     for (const a of level.anchors)
       for (const pt of g.near) {
         const d = Math.hypot(a.at[0] - pt[0], a.at[1] - pt[1], a.at[2] - pt[2]);
-        if (d <= 30) assert.ok(g.whitelist[a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${g.name}`);
+        if (d <= PUMPED_REACH) assert.ok(g.whitelist[a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${g.name}`);
         else if (!g.whitelist[a.id] && d < nearest) {
           nearest = d;
           nearestRing = a.id;
         }
       }
-    t.diagnostic(`${g.name}: ${Object.keys(g.whitelist).join(', ') || 'no ring'} within 30 m; the nearest other ring is ${nearestRing} at ${nearest.toFixed(1)} m`);
+    t.diagnostic(`${g.name}: ${Object.keys(g.whitelist).join(', ') || 'no ring'} within ${PUMPED_REACH} m; the nearest other ring is ${nearestRing} at ${nearest.toFixed(1)} m`);
   }
 });
 

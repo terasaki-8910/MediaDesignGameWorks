@@ -759,6 +759,18 @@ export class OpenGame {
         states: Object.fromEntries(this.level.groups.map((g) => [g.id, this.world.groupIndex(g.id)])),
       }),
       /**
+       * Take the objectives `ids` as if the player had walked onto them, through the game's own handling (the toast, the saved run, the
+       * clear screen's rows, the lit rings and the status line follow). Returns what is collected now. An id that is not an objective, or
+       * that is already taken, is left alone.
+       */
+      give: (ids: string[]) => {
+        for (const id of ids) {
+          const def = this.world.objectiveDef(id);
+          if (def && this.world.collect(id)) this.collected(id, def.kind);
+        }
+        return [...this.world.collected];
+      },
+      /**
        * Step the simulation by hand at 1/60 s, with `keys` (codes: KeyW, Space ...) held and the mouse `buttons` ('left', 'right')
        * held for all of it; each key also gets its press at the first step. Returns where the player is, and how far it went
        * over the steps, in all and in each mode (a swing is only seen while it lasts).

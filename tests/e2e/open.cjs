@@ -2,11 +2,14 @@
 // walks, jumps, turns a handle (the drawbridge), takes the keystone, aims a ring and swings on its thread, looks up at a ring with the
 // camera kept off the floor, remembers the run across a reload, and ends at the goal on the clear screen. It also takes the pictures
 // that are looked at (a blank frame fails: png.cjs) and reports the draw calls of the start view (the brief's budget is 300).
+// Then the real level, ?stage=area3 (the whole of area 3): it starts, the spire's handle is refused for want of keystones, the four are given
+// (`__open.give`, through the game's own handling), the handle turns the first flight down, and the crown fires the goal, the ending and the
+// clear screen with a row for each keystone and the cranes; the level's draw calls are reported at the spawn and at the crown too.
 // The game is stepped by hand (`__open.halt` stops its own clock, `__open.simulate` steps it at 1/60 s), so every number is the same on
 // any machine; the pictures are drawn by the frame loop as it runs.
 // Needs a running build: `npm run build && npm run preview` (or set BASE_URL to a deployment).
 // The e2e job of .github/workflows/ci.yml runs this (Linux, software WebGL); locally, install the browser once with `npx playwright install chromium`.
-// SHOTS_OUT=<dir> saves the pictures (open-start, open-course, open-swing, open-overview, open-aim-up, open-bg-south, open-bg-north) there; they go to artifacts/shots otherwise.
+// SHOTS_OUT=<dir> saves the pictures (open-start, open-course, open-swing, open-overview, open-aim-up, open-bg-south, open-bg-north, open-area3-start, open-area3-flight, open-area3-clear ...) there; they go to artifacts/shots otherwise.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -286,9 +289,82 @@ await page.waitForFunction(() => !new URL(location.href).searchParams.has('stage
 const back = new URL(page.url());
 assert.deepEqual([back.searchParams.get('debug'), back.searchParams.get('q')], ['1', 'low'], 'タイトルへ keeps the other parameters, drops stage and from');
 
+// ================= area 3, the real level: ?stage=area3 =================
+await page.goto(`${BASE}?stage=area3&debug=1&q=low`, { waitUntil: 'load' });
+await ready();
+assert.equal(await text('.title h1'), '第三区画');
+assert.equal(await text('.title .sub'), '折り畳まれた街を自由に登る');
+assert.deepEqual(await buttons('.title-actions .btn'), [['歩きはじめる', true], ['操作方法', false], ['設定', false]], 'nothing saved: no start over');
+await F(() => { window.__open.start(); window.__open.halt(true); });
+assert.equal(await F(() => window.__open.mode()), 'play', 'Start plays the real level');
+await page.waitForTimeout(1000);
+await sim(5);
+const a3 = await F(() => window.__open.game.level);
+assert.equal(a3.id, 'area3');
+assert.deepEqual([a3.objectives.filter((o) => o.kind === 'keystone').length, a3.objectives.filter((o) => o.kind === 'crane').length, a3.goal.requires], [4, 8, 4], 'four keystones, eight cranes, a gate that asks for four');
+assert.match(await text('.status-bar'), /第三区画\s+要石 0 \/ 4 ・ 折り鶴 0 \/ 8/, 'the status: the area, then the counts');
+assert.deepEqual((await player()).feet.map((x) => +x.toFixed(2)), [0, 10, 80], 'the player is still at the spawn once the camera has come down');
+const calls3 = await F(() => window.__open.drawCalls());
+await look('open-area3-start');
+console.log(`open: area3 draw calls at the spawn: ${calls3} (budget ${MAX_CALLS})`);
+assert.ok(calls3 > 0 && calls3 <= MAX_CALLS, `${calls3} draw calls at the spawn`);
+
+// the spire's handle at the plaza: without the keystones it is refused as locked, and the prompt says how many are missing
+const hSp = a3.handles.find((h) => h.id === 'h_sp');
+const atHandle = [-9.5, 6, 10.6];
+await stand(atHandle, yawToward(atHandle, hSp.at), 0.32, 0.6);
+assert.match(await F(() => window.__open.prompt()), /尖塔の把手.*要石があと 4 個要る/, 'the handle in reach names what it needs');
+await F(() => window.__open.press('KeyQ'));
+await sim(0.1);
+assert.ok((await F(() => window.__open.events())).some((e) => e.type === 'refused' && e.reason === 'locked' && e.handle === 'h_sp'), 'refused: locked');
+assert.match(await F(() => window.__open.prompt()), /要石があと 4 個要る/);
+assert.equal((await F(() => window.__open.world())).states.g_sp, 1, 'the first flight is still folded');
+await sim(2.4);
+
+// the four keystones, given through the game's own handling
+const given = await F(() => window.__open.give(['k_nw', 'k_se', 'k_sw', 'k_ne']));
+assert.deepEqual(given.sort(), ['k_ne', 'k_nw', 'k_se', 'k_sw']);
+assert.equal((await F(() => window.__open.world())).keystones, 4);
+assert.equal(await text('.toast.show .t1'), '要石 4 / 4');
+assert.match(await text('.status-bar'), /要石 4 \/ 4 ・ 折り鶴 0 \/ 8/);
+assert.deepEqual(await F(() => JSON.parse(localStorage.getItem('fold-city:open:area3')).collected.sort()), ['k_ne', 'k_nw', 'k_se', 'k_sw'], 'and saved');
+// the handle is no longer refused: it lowers the flight (Q turns the one way it can go; E would be refused as the end of the steps)
+const refusedBefore = (await F(() => window.__open.events())).filter((e) => e.type === 'refused').length;
+await sim(0.1);
+assert.match(await F(() => window.__open.prompt()), /Q.*E.*回す.*尖塔の把手/, 'the handle is offered, not locked');
+await F(() => window.__open.press('KeyQ'));
+await sim(2.5);
+const evs = await F(() => window.__open.events());
+assert.equal(evs.filter((e) => e.type === 'refused').length, refusedBefore, 'no new refusal');
+assert.ok(evs.some((e) => e.type === 'turnStart' && e.handle === 'h_sp'), 'the turn started');
+assert.equal((await F(() => window.__open.world())).states.g_sp, 0, 'the first flight is down');
+await look('open-area3-flight');
+
+// the crown: the goal, the ending, the clear screen with the keystones and the cranes
+assert.equal(await F(() => localStorage.getItem('fold-city:progress')), null, 'the area is not cleared yet');
+await stand(a3.goal.at, 0, 0.32, 0.2);
+assert.equal(await F(() => window.__open.mode()), 'ending', 'the goal starts the ending');
+assert.equal(await text('.toast.show .t1'), '第三区画 踏破');
+assert.deepEqual(await F(() => JSON.parse(localStorage.getItem('fold-city:progress'))), { v: 1, cleared: ['area3'] }, 'the area is marked cleared');
+assert.equal(await F(() => localStorage.getItem('fold-city:open:area3')), null, 'and the saved run is cleared');
+const calls3c = await F(() => window.__open.drawCalls());
+console.log(`open: area3 draw calls at the crown: ${calls3c} (budget ${MAX_CALLS})`);
+assert.ok(calls3c > 0 && calls3c <= MAX_CALLS, `${calls3c} draw calls at the crown`);
+await sim(7);
+assert.equal(await F(() => window.__open.mode()), 'clear');
+assert.equal(await text('.modal.show h2'), '第三区画 踏破');
+const rows3 = await F(() => [...document.querySelectorAll('.modal.show table.rows tr')].map((tr) => [...tr.children].map((c) => c.textContent)));
+assert.equal(rows3.length, 6, '合計, the four keystones, 折り鶴');
+assert.equal(rows3[0][0], '合計');
+assert.deepEqual(rows3.slice(1, 5).map((r) => r[0]).sort(), a3.objectives.filter((o) => o.kind === 'keystone').map((o) => o.label.ja).sort(), 'a row for each keystone, by its name');
+for (const r of rows3.slice(1, 5)) assert.match(r[1], /^\d+:\d\d\.\d$/, 'with the time it was collected');
+assert.deepEqual(rows3[5], ['折り鶴', '0 / 8'], 'and the cranes');
+assert.deepEqual(await buttons('.modal.show .actions .btn'), [['もう一度遊ぶ', true], ['タイトルへ', false]]);
+await look('open-area3-clear');
+
 assert.deepEqual(errors, []);
 await browser.close();
-console.log(`e2e open: ok (${calls} draw calls at the start view; pictures in ${OUT})`);
+console.log(`e2e open: ok (${calls} draw calls at the playground's start view, ${calls3} at area 3's spawn and ${calls3c} at its crown; pictures in ${OUT})`);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

@@ -2,7 +2,7 @@
 //
 //   node tools/open/mapshot.ts area3 <outdir> [--routes] [--rings] [--zoom=x0,z0,x1,z1[,scale]] [--zoom-elev=n|w,h0,h1,y0,y1[,scale]]
 //
-// The level id 'area3q' is area 3 with the SW and NE quarters composed on it (tools/open/area3-routes-quarters.ts), drawn with the routes of both modules.
+// The routes of area 3 come from three modules (area3-routes.ts, area3-routes-quarters.ts, area3-routes-full.ts: the two full games).
 //
 // Writes <name>-plan.png (+ .svg), <name>-elev-n.png (looking north), <name>-elev-w.png (looking west), and with --routes
 // <name>-routes.png (the plan with the paths of the bot routes of tools/open/<name>-routes.ts, coloured by height).
@@ -20,7 +20,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { BoxDef, GroupDef, LevelDef, V3 } from '../../src/open/types.ts';
 import { turnPoseBoxes, type TurnGroupDef } from '../../src/open/world.ts';
-import { giveKeystones, levelWithKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
+import { giveKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
 import { OpenWorld } from '../../src/open/world.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,7 @@ export interface MapRoute {
   /** Where it starts (default: the spawn). */
   start?: V3;
   maxSeconds: number;
-  /** The keystones the player has at the start (the level gets stand-ins when it has fewer: `levelWithKeystones`). */
+  /** The keystones the player has at the start. */
   keystones?: number;
 }
 
@@ -334,10 +334,9 @@ export function elevationSvg(level: LevelDef, dir: 'n' | 'w', opts: PlanOptions 
 /** The path of a route: the feet position at every tick. */
 export function routePath(level: LevelDef, r: MapRoute): { id: string; path: V3[]; ok: boolean; reason: string } {
   const path: V3[] = [];
-  const lv = r.keystones ? levelWithKeystones(level, r.keystones) : level;
-  const world = new OpenWorld(lv);
+  const world = new OpenWorld(level);
   if (r.keystones) giveKeystones(world, r.keystones);
-  const res = runRoute(lv, r.steps, {
+  const res = runRoute(level, r.steps, {
     maxSeconds: r.maxSeconds,
     start: r.start,
     world,
@@ -349,12 +348,6 @@ export function routePath(level: LevelDef, r: MapRoute): { id: string; path: V3[
 }
 
 async function loadLevel(name: string): Promise<LevelDef> {
-  if (name === 'area3q') {
-    // area 3 with the SW and NE quarters composed on it (until area3.ts builds them in itself)
-    const { area3 } = (await import(pathToFileURL(resolve(HERE, '../../src/open/levels/area3.ts')).href)) as { area3: LevelDef };
-    const { composeQuarters } = (await import(pathToFileURL(resolve(HERE, 'area3-routes-quarters.ts')).href)) as { composeQuarters: (l: LevelDef) => LevelDef };
-    return { ...composeQuarters(area3), id: 'area3q' };
-  }
   const mod = (await import(pathToFileURL(resolve(HERE, `../../src/open/levels/${name}.ts`)).href)) as Record<string, unknown>;
   const lvl = (mod[name] ?? Object.values(mod).find((m) => typeof m === 'object' && m !== null && 'boxes' in m)) as LevelDef | undefined;
   if (!lvl) throw new Error(`no level exported from src/open/levels/${name}.ts`);
@@ -362,10 +355,9 @@ async function loadLevel(name: string): Promise<LevelDef> {
 }
 
 async function loadRoutes(name: string): Promise<MapRoute[]> {
-  if (name === 'area3q') {
-    const a = (await import(pathToFileURL(resolve(HERE, 'area3-routes.ts')).href)) as { routes?: MapRoute[] };
-    const b = (await import(pathToFileURL(resolve(HERE, 'area3-routes-quarters.ts')).href)) as { routes?: MapRoute[] };
-    return [...(a.routes ?? []), ...(b.routes ?? [])];
+  if (name === 'area3') {
+    const mods = await Promise.all(['area3-routes.ts', 'area3-routes-quarters.ts', 'area3-routes-full.ts'].map((f) => import(pathToFileURL(resolve(HERE, f)).href) as Promise<{ routes?: MapRoute[] }>));
+    return mods.flatMap((m) => m.routes ?? []);
   }
   const file = resolve(HERE, `${name}-routes.ts`);
   if (!existsSync(file)) return [];

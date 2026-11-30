@@ -12,11 +12,11 @@ import { CANAL_RING, SW } from '../../src/open/levels/area3-sw.ts';
 import { GRAVITY, JUMP_SPEED } from '../../src/open/physics.ts';
 import type { BoxDef, GroupDef, V3 } from '../../src/open/types.ts';
 import { OpenWorld } from '../../src/open/world.ts';
-import { SW_START, composeQuarters, swCraneRoute, swRoute, withoutGroups } from '../../tools/open/area3-routes-quarters.ts';
-import { climbAttempt, describe, hop, pumpedSwings, soundnessRun, sweep, worldAt } from './area3-helpers.ts';
+import { SW_START, swCraneRoute, swRoute, withoutGroups } from '../../tools/open/area3-routes-quarters.ts';
+import { PUMPED_REACH, climbAttempt, describe, hop, pumpedSwings, soundnessRun, sweep, worldAt } from './area3-helpers.ts';
 import { Sim } from './helpers.ts';
 
-const level = composeQuarters(area3);
+const level = area3;
 const box = (id: string): BoxDef => {
   const b = level.boxes.find((x) => x.id === id);
   assert.ok(b, `box ${id}`);
@@ -42,8 +42,8 @@ const crossed = (id: string): boolean => ISLAND.has(id) || TOWER.has(id);
 
 // --- the data ---------------------------------------------------------------------------------------------------------------------
 
-test('checkLevel of area 3 with the SW quarter is clean, and the quarter stays within the footprint', () => {
-  assert.deepEqual(checkLevel(level, { keystones: 4 }), []);
+test('checkLevel of area 3 is clean, and the SW quarter stays within the footprint', () => {
+  assert.deepEqual(checkLevel(level), []);
   for (const b of level.boxes.filter((x) => x.id.startsWith('sw_'))) {
     assert.ok(b.min[0] >= -125 && b.max[0] <= -30 && b.min[2] >= 19 && b.max[2] <= 92.5, `${b.id} is inside the footprint x -125..-30, z 20..92.5`);
   }
@@ -171,7 +171,7 @@ test('ring audit: a_canal can be taken from the bank, the stair and the gantry o
   for (const id of takers) assert.ok(id.startsWith('sw_st_') || ['sw_bank', 'sw_gantry', 'sw_gantry_arm', 'hb_sw', 'plaza'].includes(id), `a_canal can be taken from ${id}`);
 });
 
-test('ring proximity: no ring within 30 m of the near side of a gate, except the whitelisted (each with its reason)', (t) => {
+test('ring proximity: no ring within the reach of a pumped swing (36 m) of the near side of a gate, except the whitelisted (each with its reason)', (t) => {
   const gates: { name: string; near: V3[]; whitelist: Record<string, string> }[] = [
     // the bank's west edge, where the player stands before the canal
     { name: 'the canal', near: [22, 28, 34, 38].map((z) => [SW.bankW + 0.5, 2, z] as V3), whitelist: { a_canal: 'the intended alternative to the sliders: a pumped swing from it reaches the island and nothing beyond (the sweeps below)' } },
@@ -188,13 +188,13 @@ test('ring proximity: no ring within 30 m of the near side of a gate, except the
     for (const a of level.anchors)
       for (const pt of g.near) {
         const d = Math.hypot(a.at[0] - pt[0], a.at[1] - pt[1], a.at[2] - pt[2]);
-        if (d <= 30) assert.ok(g.whitelist[a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${g.name}`);
+        if (d <= PUMPED_REACH) assert.ok(g.whitelist[a.id], `ring ${a.id} is ${d.toFixed(1)} m from the near side of ${g.name}`);
         else if (!g.whitelist[a.id] && d < nearest) {
           nearest = d;
           nearestRing = a.id;
         }
       }
-    t.diagnostic(`${g.name}: ${Object.keys(g.whitelist).join(', ') || 'no ring'} within 30 m; the nearest other ring is ${nearestRing} at ${nearest.toFixed(1)} m`);
+    t.diagnostic(`${g.name}: ${Object.keys(g.whitelist).join(', ') || 'no ring'} within ${PUMPED_REACH} m; the nearest other ring is ${nearestRing} at ${nearest.toFixed(1)} m`);
   }
 });
 

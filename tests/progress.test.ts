@@ -28,7 +28,8 @@ test('the areas, in the order they are played', () => {
   assert.equal(areaOf('proto')?.sub, '糸と時計仕掛け');
   assert.equal(areaOf('nowhere'), undefined);
   assert.equal(areaOf(null), undefined);
-  assert.deepEqual(RUNTIME_STAGES, [], 'no runtime stage exists yet');
+  assert.deepEqual(RUNTIME_STAGES, ['area3'], 'the third area is played by the open runtime, and the way on from the second leads to it');
+  assert.ok(RUNTIME_STAGES.every((id) => areaOf(id)), 'every runtime stage is an area');
 });
 
 test('the next area is the next one in order whose stage exists', () => {
@@ -106,11 +107,22 @@ test('damaged or foreign saved data is no progress, and is written over', () => 
   assert.deepEqual(loadProgress(store), { v: 1, cleared: ['area1'] });
 });
 
+test('the runtime stages count as available: the second area leads to the third, and the title offers it once the second is cleared', () => {
+  const available = new Set(['area1', 'proto', ...RUNTIME_STAGES]);
+  assert.equal(nextArea('proto', available)?.id, 'area3', 'the clear screen of the second area offers 第三区画へ進む');
+  assert.equal(`${nextArea('proto', available)?.name}へ進む`, '第三区画へ進む');
+  assert.equal(continueArea({ v: 1, cleared: ['area1', 'proto'] }, available)?.id, 'area3', 'the title offers 続きから：第三区画');
+  assert.equal(`続きから：${continueArea({ v: 1, cleared: ['proto'] }, available)?.name}`, '続きから：第三区画');
+  assert.equal(continueArea({ v: 1, cleared: ['area1'] }, available)?.id, 'proto', 'after the first area only the second is offered');
+  assert.equal(continueArea({ v: 1, cleared: ['area1', 'proto', 'area3'] }, available), null, 'nothing after the last area');
+  assert.equal(nextArea('area1', available)?.id, 'proto');
+});
+
 test('the title continues in the area right after the last one cleared, when it is there', () => {
   const at = (...cleared: string[]) => continueArea({ v: 1, cleared }, NOW_PLAYABLE)?.id ?? null;
   assert.equal(at(), null, 'nothing cleared: nothing to continue');
   assert.equal(at('area1'), 'proto');
-  assert.equal(at('area1', 'proto'), null, 'proto is the last area that exists: nothing after it');
+  assert.equal(at('area1', 'proto'), null, 'with only the first two playable there is nothing after proto');
   assert.equal(at('proto'), null);
   assert.equal(continueArea({ v: 1, cleared: ['area1', 'proto'] }, ALL)?.id, 'area3', 'once area3 exists, the way on from proto is offered');
   assert.equal(continueArea({ v: 1, cleared: ['proto', 'area1'] }, ALL)?.id, 'area3', 'whatever order they were cleared in');

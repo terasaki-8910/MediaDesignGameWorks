@@ -6,12 +6,13 @@ import { test } from 'node:test';
 import { Z0 } from '../../src/game/foldcity/sheet.ts';
 import { bearing, compassX, distanceLabel, wrapDeg } from '../../src/open/hud.ts';
 import { isOpenLevel, loadOpenLevel } from '../../src/open/levels/index.ts';
+import { area3 } from '../../src/open/levels/area3.ts';
 import { playground } from '../../src/open/levels/playground.ts';
 import {
-  BOTTOM_TONE, PAVING_CELL, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, SUN_FACE, SUN_FULL, TOP_TONE, TURNING_EXPOSURE, boxGeometries, corniceMatrices, craneGeometry, planSupports, sunExposure, turningExposure, uvOffset, wallTone,
+  BOTTOM_TONE, PAVING_CELL, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, SUN_FACE, SUN_FULL, TOP_TONE, TURNING_EXPOSURE, TURN_TONE, boxGeometries, corniceMatrices, craneGeometry, planSupports, sunExposure, turningExposure, uvOffset, upFaces, wallTone,
 } from '../../src/open/render.ts';
 import { clearRun, loadRun, saveKey, saveRun, type RunStore } from '../../src/open/save.ts';
-import type { BoxDef, LevelDef, V3 } from '../../src/open/types.ts';
+import type { BoxDef, GroupDef, LevelDef, V3 } from '../../src/open/types.ts';
 import { box, mkLevel } from './helpers.ts';
 
 /** (positions, tones and UVs are stored as 32-bit floats) */
@@ -128,7 +129,7 @@ test('walls: the tone falls from 0.6 at the top edge to 0.35, twenty metres lowe
   assert.deepEqual([...new Set(vertices(thin.stone).filter((v) => v.n[1] === 0).map((v) => v.y))].sort(), [0, 5], 'a low wall has no extra row');
 });
 
-test('the walls of a group that turns about y have no side to the sun (the mean exposure); about x or z they keep the old tone: a wall there may become a deck', () => {
+test('the walls of a group that turns about y have no side to the sun (the mean exposure); about x or z every face has the one tone between the walls and the tops: a wall there may become a deck', () => {
   const b: BoxDef = { id: 'g', min: [0, 0, 0], max: [4, 5, 4], look: 'stone', group: 'g' };
   const top = (axis: 'x' | 'y' | 'z') => {
     const walls = vertices(boxGeometries([b], undefined, { turning: axis }).stone).filter((v) => v.n[1] === 0 && v.y === 5);
@@ -138,9 +139,75 @@ test('the walls of a group that turns about y have no side to the sun (the mean 
   assert.equal(about.length, 1, 'one tone for every side');
   assert.ok(near(about[0], wallTone(5, 5, TURNING_EXPOSURE)));
   assert.ok(TURNING_EXPOSURE > 0 && TURNING_EXPOSURE < sunExposure([0, 0, 1]));
-  for (const axis of ['x', 'z'] as const) assert.deepEqual(top(axis).map((t) => +t.toFixed(4)), [SIDE_TOP_TONE], `about ${axis}: 0.6, no cut`);
+  assert.ok(TURN_TONE > SIDE_TOP_TONE && TURN_TONE < TOP_TONE, 'a tone between the walls (0.6) and the tops (1)');
+  for (const axis of ['x', 'z'] as const) {
+    const g = boxGeometries([b], undefined, { turning: axis });
+    // every face of the stone mesh (the walls and the underside) has the tone, with no cut in the sun; so does the top before the paving's tint
+    assert.deepEqual([...new Set(vertices(g.stone).map((v) => +v.tone.toFixed(4)))], [TURN_TONE], `about ${axis}: one tone on all of the stone`);
+    assert.ok(vertices(g.paving).every((v) => v.tone <= TURN_TONE + 1e-4 && v.tone >= 0.85 * TURN_TONE), `about ${axis}: the top has it, with the paving's tint`);
+  }
+  // a tall box has no fall of tone down its walls either: it is not a wall of a fixed height in every pose
+  const tall = boxGeometries([{ id: 't', min: [0, -30, 0], max: [4, 10, 4], look: 'stone', group: 'g' }], undefined, { turning: 'z' });
+  assert.deepEqual([...new Set(vertices(tall.stone).filter((v) => v.n[1] === 0).map((v) => v.y))].sort((a, c) => a - c), [-30, 10], 'no row 20 m below the top');
   assert.equal(turningExposure('x'), 0);
   assert.equal(turningExposure('y'), TURNING_EXPOSURE);
+});
+
+test('the faces that are up in some pose of a turn group: the top at state 0, and the face a quarter turn lays up (a drawbridge written upright and lowered at state 1 has its +x face for a deck)', () => {
+  const g = (axis: 'x' | 'y' | 'z', states: number[]): Extract<GroupDef, { kind: 'turn' }> => ({ id: 'g', kind: 'turn', pivot: [0, 0, 0], axis, states, initial: 0, durationMs: 1000 });
+  assert.deepEqual(upFaces(g('z', [0, 1])), ['+x', '+y'], 'a quarter turn about z lays the +x face up (the top falls to the -x side)');
+  assert.deepEqual(upFaces(g('z', [0, -1])), ['-x', '+y'], 'the other way: the -x face');
+  assert.deepEqual(upFaces(g('x', [0, 1])), ['+y', '-z'], 'about x a quarter turn lays the -z face up');
+  assert.deepEqual(upFaces(g('x', [0, 2])), ['+y', '-y'], 'a half turn: the underside is up');
+  assert.deepEqual(upFaces(g('y', [0, 1, 2, 3])), ['+y'], 'about y nothing but the top is ever up');
+  assert.deepEqual(upFaces(g('z', [0])), ['+y']);
+  // the real level: D and the slab are written upright, the spire's first flight lowered (state 0) and starts folded (state 1)
+  const turn = (id: string) => {
+    const t = area3.groups.find((x) => x.id === id);
+    assert.ok(t && t.kind === 'turn', id);
+    return t;
+  };
+  assert.deepEqual(upFaces(turn('g_d')), ['+x', '+y'], 'D: its east face is the deck once lowered');
+  assert.deepEqual(upFaces(turn('g_r1')), ['+x', '+y'], 'the slab of the folded street');
+  assert.deepEqual(upFaces(turn('g_sp')), ['+x', '+y'], "the spire's first flight: lowered at state 0, folded at state 1");
+  for (const id of ['g_t', 'g_a', 'g_s']) assert.deepEqual(upFaces(turn(id)), ['+y'], `${id} turns about y`);
+});
+
+test('a box of a group that turns about z: the face that is up in another pose is paving at the one tone, the rest stone, and every face still faces outwards', () => {
+  const b: BoxDef = { id: 'd', min: [-52.6, 6, -46], max: [-52, 18, -42], look: 'paving', group: 'g_d' };
+  const g = boxGeometries([b], undefined, { turning: 'z', up: ['+x', '+y'] });
+  const pav = vertices(g.paving);
+  const onEast = pav.filter((v) => v.n[0] === 1);
+  assert.ok(onEast.length >= 4 && onEast.every((v) => v.x === -52 && v.tone <= TURN_TONE + 1e-4 && v.tone >= 0.85 * TURN_TONE), 'the +x face is in the paving, in the plane x = -52, at the one tone with the tint');
+  // the texture runs in metres along the face (z along it, y up it): a 12 x 4 m face is 3 x 1 repeats, cut into cells of PAVING_CELL like a top
+  const du = Math.max(...onEast.map((v) => v.u)) - Math.min(...onEast.map((v) => v.u));
+  const dv = Math.max(...onEast.map((v) => v.v)) - Math.min(...onEast.map((v) => v.v));
+  assert.ok(Math.abs(du - 12 / PAVING_REPEAT) < 1e-4 && Math.abs(dv - 4 / PAVING_REPEAT) < 1e-4, `${du} x ${dv} repeats`);
+  assert.ok(onEast.length >= 4 * (12 / PAVING_CELL) * (4 / PAVING_CELL), `${onEast.length} vertices: cut into cells`);
+  const stone = vertices(g.stone);
+  assert.ok(stone.every((v) => v.n[0] !== 1), 'the +x face is not in the stone any more');
+  assert.deepEqual([...new Set(stone.map((v) => v.n.join(',')))].sort(), ['-1,0,0', '0,-1,0', '0,0,-1', '0,0,1'], 'the other three walls and the underside are stone');
+  assert.ok(stone.every((v) => near(v.tone, TURN_TONE)), 'at the one tone');
+  // a static box has paving on its top only: the +x face is a wall of stone
+  const plain = boxGeometries([b]);
+  assert.ok(vertices(plain.stone).some((v) => v.n[0] === 1) && vertices(plain.paving).every((v) => v.n[1] === 1));
+  // every face counter-clockwise from outside, the paving faces too
+  const all = boxGeometries([b], undefined, { turning: 'x', up: ['+x', '-x', '+y', '-y', '+z', '-z'] });
+  const geo = all.paving!;
+  const pos = geo.getAttribute('position');
+  const nor = geo.getAttribute('normal');
+  const idx = geo.getIndex()!;
+  for (let t = 0; t < idx.count; t += 3) {
+    const [a, c, d] = [idx.getX(t), idx.getX(t + 1), idx.getX(t + 2)];
+    const p = (i: number) => [pos.getX(i), pos.getY(i), pos.getZ(i)];
+    const [pa, pc, pd] = [p(a), p(c), p(d)];
+    const u = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+    const w = [pd[0] - pa[0], pd[1] - pa[1], pd[2] - pa[2]];
+    const cross = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    assert.ok(cross[0] * nor.getX(a) + cross[1] * nor.getY(a) + cross[2] * nor.getZ(a) > 0, 'a triangle faces away from its normal');
+  }
+  assert.deepEqual([...new Set(vertices(all.paving).map((v) => v.n.join(',')))].sort(), ['-1,0,0', '0,-1,0', '0,0,-1', '0,0,1', '0,1,0', '1,0,0'], 'with every face up in some pose all six are paving');
+  assert.equal(all.stone, null, 'and nothing is left for the stone');
 });
 
 test("UVs are metres on each face's plane: paving every 4 m and stone every 3 m, with a per-box offset", () => {

@@ -4,29 +4,11 @@
 import type { RouteStep } from '../../src/open/bot.ts';
 import type { LevelDef, V3 } from '../../src/open/types.ts';
 import type { OpenWorld } from '../../src/open/world.ts';
-import { FACE_Z, NE_DOME, ledge, quarterNE, type NeLedge } from '../../src/open/levels/area3-ne.ts';
-import { quarterSW, SW } from '../../src/open/levels/area3-sw.ts';
+import { FACE_Z, NE_DOME, ledge, type NeLedge } from '../../src/open/levels/area3-ne.ts';
+import { SW } from '../../src/open/levels/area3-sw.ts';
 import type { MapRoute } from './mapshot.ts';
 
-// --- composing a level -----------------------------------------------------------------------------------------------------------------
-
-/**
- * `base` with the SW and NE quarters added, lists concatenated. A quarter that `base` already has (the box `sw_bank`, the box `ne_wall`) is not
- * added again, so this keeps working once area3.ts builds its level from these parts.
- */
-export function composeQuarters(base: LevelDef): LevelDef {
-  const has = (id: string): boolean => base.boxes.some((b) => b.id === id);
-  const parts = [...(has('sw_bank') ? [] : [quarterSW()]), ...(has('ne_wall') ? [] : [quarterNE()])];
-  if (parts.length === 0) return base;
-  return {
-    ...base,
-    boxes: [...base.boxes, ...parts.flatMap((p) => p.boxes)],
-    groups: [...base.groups, ...parts.flatMap((p) => p.groups)],
-    handles: [...base.handles, ...parts.flatMap((p) => p.handles)],
-    anchors: [...base.anchors, ...parts.flatMap((p) => p.anchors)],
-    objectives: [...base.objectives, ...parts.flatMap((p) => p.objectives)],
-  };
-}
+// --- ablations ------------------------------------------------------------------------------------------------------------------------
 
 /** `level` without the boxes of the groups `ids` (and the groups themselves): a world in which that clockwork or fold does not exist. */
 export function withoutGroups(level: LevelDef, ids: string[]): LevelDef {

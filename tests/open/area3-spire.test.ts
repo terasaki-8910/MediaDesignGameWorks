@@ -7,7 +7,7 @@
 // - soundness: random input from two points on the helix.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { giveKeystones, levelWithKeystones, runRoute } from '../../src/open/bot.ts';
+import { giveKeystones, runRoute } from '../../src/open/bot.ts';
 import { GAP_SPRINT_DIRECT, GAP_WALK_MANTLE, WALL_WITH_JUMP } from '../../src/open/envelope.ts';
 import { SPIRE, SPIRE_SIDES, area3, spireHeights } from '../../src/open/levels/area3.ts';
 import { GRAVITY, JUMP_SPEED, PlayerState, idleInput, stepPlayer } from '../../src/open/physics.ts';
@@ -18,8 +18,8 @@ import { craneSpire, spirePoint, spireRoute, SPIRE_HANDLE_AT, SPIRE_SWING_RELEAS
 
 const DT = 1 / 60;
 const APEX = (JUMP_SPEED * JUMP_SPEED) / (2 * GRAVITY);
-/** The level with its four keystones (stand-ins for the ones the other quarters add), and a world that has n of them in hand. */
-const lv4 = levelWithKeystones(area3, 4);
+/** The level (it has its four keystones), and a world that has n of them in hand. */
+const lv4 = area3;
 const fresh = (n: number): OpenWorld => {
   const w = new OpenWorld(lv4);
   giveKeystones(w, n);
@@ -254,10 +254,10 @@ function plazaClimbs(world: OpenWorld): { attempts: number; maxY: number; stood:
   return { attempts, maxY, stood: [...stood] };
 }
 
-/** The rings within 30 m of the helix's lower part (the first loop), and pumped swings from every place on the plaza and the arrival that can take them. */
+/** The rings within a pumped swing's reach (36 m) of the helix's lower part (the first loop), and pumped swings from every place on the plaza and the arrival that can take them. */
 function ringSwings(level: typeof lv4, world: OpenWorld): { rings: string[]; trials: number; takers: Record<string, number>; reached: string[] } {
   const lower = level.boxes.filter((b) => /^sp_0[0-3]_/.test(b.id));
-  const near = (a: V3): boolean => lower.some((b) => Math.hypot(Math.max(b.min[0] - a[0], 0, a[0] - b.max[0]), Math.max(b.min[1] - a[1], 0, a[1] - b.max[1]), Math.max(b.min[2] - a[2], 0, a[2] - b.max[2])) <= 30);
+  const near = (a: V3): boolean => lower.some((b) => Math.hypot(Math.max(b.min[0] - a[0], 0, a[0] - b.max[0]), Math.max(b.min[1] - a[1], 0, a[1] - b.max[1]), Math.max(b.min[2] - a[2], 0, a[2] - b.max[2])) <= 36);
   const rings = level.anchors.filter((a) => near(a.at));
   // where the player can stand: the plaza, the arrival bridge and the corner stubs (everything but the helix and the quarters beyond)
   const places = level.boxes.filter((b) => b.group === undefined && ['plaza', 'hb_ne', 'hb_sw'].includes(b.id) || /^ab_|^arr$/.test(b.id));
@@ -292,8 +292,8 @@ test('spire ablation: with the handle not turned (four keystones in hand), nothi
   assert.ok(c.maxY <= 6 + APEX + 0.6, `the highest a bot got at the folded flight, the landing's face and the shaft: ${c.maxY} (a jump: ${6 + APEX})`);
   const s = ringSwings(lv4, world);
   assert.deepEqual(s.reached, [], `a pumped swing reached ${s.reached.join(', ')}`);
-  assert.ok(s.rings.includes('a_sp1'), 'a_sp1 is within 30 m of the first loop');
-  t.diagnostic(`handle not turned: ${j.trials} jumps from the plaza and ${c.attempts} climb attempts (highest feet y ${c.maxY.toFixed(2)}) reach nothing; rings within 30 m of the first loop: ${s.rings.join(', ')}; places that can take them: ${JSON.stringify(s.takers)}, ${s.trials} pumped swings`);
+  assert.ok(s.rings.includes('a_sp1') && s.rings.includes('a_arch'), 'a_sp1 and a_arch of the arrival (30 m from the first loop; 36 m is the reach of a pumped swing) are in the sweep');
+  t.diagnostic(`handle not turned: ${j.trials} jumps from the plaza and ${c.attempts} climb attempts (highest feet y ${c.maxY.toFixed(2)}) reach nothing; rings within 36 m of the first loop: ${s.rings.join(', ')}; places that can take them: ${JSON.stringify(s.takers)}, ${s.trials} pumped swings`);
   // control: the same sweep and the same climbs with the flight lowered get onto the helix (so a sweep that finds nothing means something)
   const lowered = posedWorld(lv4, 'g_sp', 0);
   giveKeystones(lowered, 4);
@@ -325,7 +325,9 @@ test('spire ablation: the handle with fewer than four keystones is refused as lo
   assert.deepEqual(c.stood.filter(ON_SPIRE), []);
   const s = ringSwings(lv4, three);
   assert.deepEqual(s.reached, []);
-  assert.ok(Object.values(s.takers).every((n) => n === 0), 'with three keystones no ring can be taken at all');
+  // the spire's own rings need the four keystones (a_arch, the arrival's teaching ring, needs none)
+  const locked = Object.entries(s.takers).filter(([id]) => (lv4.anchors.find((a) => a.id === id)?.requires ?? 0) > 0);
+  assert.ok(locked.length > 0 && locked.every(([, n]) => n === 0), 'with three keystones no ring that asks for four can be taken at all');
   t.diagnostic(`fewer than 4 keystones: the handle is refused as locked with 0, 2 and 3; ${j.trials} jumps, ${c.attempts} climbs reach nothing`);
 });
 

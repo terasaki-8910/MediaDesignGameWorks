@@ -115,7 +115,8 @@ export interface WorldData {
 const cellKey = (ix: number, iy: number, iz: number): number => ((ix + 512) & 1023) * 1048576 + ((iy + 512) & 1023) * 1024 + ((iz + 512) & 1023);
 let queryStamp = 0;
 
-const quartersOf = (g: TurnGroupDef, index: number): number => (((g.states[index] - g.states[0]) % 4) + 4) % 4;
+/** The quarter turns (0-3) a turn group is turned from state index 0 in the pose of state `index`. */
+export const quartersOf = (g: TurnGroupDef, index: number): number => (((g.states[index] - g.states[0]) % 4) + 4) % 4;
 
 /** The boxes of a turn group in the pose of state `index` (rotation q_index - q_0 quarter turns about the pivot). */
 export function turnPoseBoxes(g: TurnGroupDef, defs: readonly BoxDef[], index: number): CollisionBox[] {

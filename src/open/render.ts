@@ -12,8 +12,9 @@ import { LOOK } from '../game/look.ts';
 import type { Materials } from '../game/materials.ts';
 import { portalMaterial, prepareDisc } from '../game/portal.ts';
 import { Thread, threadMaterial } from '../game/thread.ts';
+import { applyM, quarterMatrix } from './geom.ts';
 import type { BoxDef, LevelDef, V3 } from './types.ts';
-import type { OpenWorld } from './world.ts';
+import { quartersOf, type OpenWorld, type TurnGroupDef } from './world.ts';
 
 // --- numbers of the art brief ---------------------------------------------------------------------------------------------
 
@@ -47,10 +48,16 @@ const SUN_H = (() => {
 export const TURNING_EXPOSURE = (Math.abs(SUN_H[0]) + Math.abs(SUN_H[1])) / 4;
 /**
  * The exposure of the walls of a box in a turn group (undefined: one that does not turn, which uses each wall's own). About y the
- * walls stay walls: the mean. About x or z a wall becomes a top or an underside, such as the walking face of a lowered drawbridge,
- * which is a wall of the box at state 0 and cannot be both: it keeps the tone it had (0.6, no cut) rather than go darker still.
+ * walls stay walls: the mean. (About x or z a wall becomes a top or an underside in some pose and has one flat tone, TURN_TONE.)
  */
 export const turningExposure = (axis: 'x' | 'y' | 'z'): number => (axis === 'y' ? TURNING_EXPOSURE : 0);
+/**
+ * The tone of every face of a box in a group that turns about x or z: halfway between the walls' (SIDE_TOP_TONE, 0.6) and the tops' (TOP_TONE, 1).
+ * The boxes are drawn once, for state 0, and carried round: a drawbridge that is upright at state 0 has its walkable face for a wall, and a wall
+ * tone there (cut again to 0.3 where the sun reaches it) was a dark slab where the deck is when it is lowered. One tone that is neither, on faces
+ * that are paving where the pose makes them a deck (`upFaces`), reads in every pose; the sun and the sky still light each face as it lies.
+ */
+export const TURN_TONE = (SIDE_TOP_TONE + TOP_TONE) / 2;
 /** Paving tops are cut at every PAVING_CELL metres of the texture's own repeat (the kit's slab_top is cut 8 x 8 in a 4 m cell), so the colour can vary by place. */
 export const PAVING_CELL = 2;
 /** A mass whose top is more than STOREY_FROM metres above the haze level (y = 0) and which is at least STOREY_MIN tall gets storeys: bands, and for stone a cornice. */
@@ -64,8 +71,6 @@ export const BAND_TONE = 0.75;
 /** The stone cornice along the top edge. */
 export const CORNICE_H = 0.4;
 export const CORNICE_OUT = 0.2;
-/** The game's brass for boxes that look 'brass' (arms, shutters, poles) is this much darker than its colour: the gilt stays the brightest accent. */
-export const BRASS_TONE = 0.7;
 /** A box reaching down to this height (its min y) is a tower or a wall: it is drawn down to the background city's ground. */
 export const TALL_FROM = -20;
 export const GROUND = GROUND_Y;
@@ -235,8 +240,32 @@ export type BoxMeshes = { [K in keyof BoxSets]: THREE.BufferGeometry | null };
 export interface AddOptions {
   /** Draw the storeys (bands, and a cornice on stone) of the tall masses: static boxes only. */
   storeys?: boolean;
-  /** The box belongs to a group that turns about this axis: its walls have no fixed side to the sun (see `turningExposure`). */
+  /**
+   * The box belongs to a group that turns about this axis. About y its walls have no fixed side to the sun (see `turningExposure`); about x or z every face
+   * has the one tone TURN_TONE, and the faces in `up` are paving.
+   */
   turning?: 'x' | 'y' | 'z';
+  /** The faces of the box (in its state-0 frame) that are up in some pose of its group, from `upFaces`: drawn in the paving, besides the top. Used for groups that turn about x or z. */
+  up?: readonly Face[];
+}
+
+/** A face of a box by the side its normal points to. */
+export type Face = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
+const FACES: readonly Face[] = ['+x', '-x', '+y', '-y', '+z', '-z'];
+const FACE_NORMAL: Record<Face, V3> = { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0], '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
+
+/**
+ * The faces of a turn group's boxes that are up (face the sky) in at least one of the group's poses, by the quarter turns of its states from state 0 (the
+ * frame the boxes are written in): a drawbridge written upright at state 0 and lowered at state 1 has its +x face up there, so that face is the deck.
+ * The top (+y) is up at state 0 itself, and about y nothing else ever is.
+ */
+export function upFaces(g: TurnGroupDef): Face[] {
+  const up = new Set<Face>();
+  for (let i = 0; i < g.states.length; i++) {
+    const m = quarterMatrix(g.axis, quartersOf(g, i));
+    for (const f of FACES) if (applyM(m, FACE_NORMAL[f])[1] > 0.5) up.add(f);
+  }
+  return FACES.filter((f) => up.has(f));
 }
 
 /**
@@ -260,10 +289,10 @@ interface Rect {
 /** The four sides of a rectangle, as seen from outside: left and right ends, the normal, and the u of each end (the texture runs along the side). */
 const sidesOf = (r: Rect) =>
   [
-    { l: [r.x1, r.z1], r: [r.x1, r.z0], n: [1, 0, 0] as V3, ul: -r.z1, ur: -r.z0 },
-    { l: [r.x0, r.z0], r: [r.x0, r.z1], n: [-1, 0, 0] as V3, ul: r.z0, ur: r.z1 },
-    { l: [r.x0, r.z1], r: [r.x1, r.z1], n: [0, 0, 1] as V3, ul: r.x0, ur: r.x1 },
-    { l: [r.x1, r.z0], r: [r.x0, r.z0], n: [0, 0, -1] as V3, ul: -r.x1, ur: -r.x0 },
+    { name: '+x' as Face, l: [r.x1, r.z1], r: [r.x1, r.z0], n: [1, 0, 0] as V3, ul: -r.z1, ur: -r.z0 },
+    { name: '-x' as Face, l: [r.x0, r.z0], r: [r.x0, r.z1], n: [-1, 0, 0] as V3, ul: r.z0, ur: r.z1 },
+    { name: '+z' as Face, l: [r.x0, r.z1], r: [r.x1, r.z1], n: [0, 0, 1] as V3, ul: r.x0, ur: r.x1 },
+    { name: '-z' as Face, l: [r.x1, r.z0], r: [r.x0, r.z0], n: [0, 0, -1] as V3, ul: -r.x1, ur: -r.x0 },
   ] as const;
 
 /**
@@ -284,39 +313,73 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
     wholeBox(sets[look], r, y0, y1, ou, ov);
     return;
   }
+  // A group that turns about x or z has one tone on every face (the faces change places with the top in other poses), and its `up` faces are paving too.
+  const flat = o.turning === 'x' || o.turning === 'z' ? TURN_TONE : null;
+  const faces = new Set<Face>(flat === null ? [] : (o.up ?? []));
   // top: cells of PAVING_CELL metres on the texture's own repeat, each corner with the tint of its place
   const xs = cutLines(x0, x1, ou);
   const zs = cutLines(z0, z1, ov);
   const rt = PAVING_REPEAT;
   const up = (x: number, z: number): [number, number] => [x / rt + ou, z / rt + ov];
+  const topTone = flat ?? TOP_TONE;
   for (let i = 0; i + 1 < xs.length; i++)
     for (let j = 0; j + 1 < zs.length; j++) {
       const [xa, xb, za, zb] = [xs[i], xs[i + 1], zs[j], zs[j + 1]];
       sets.paving.quad(
         [[xa, y1, za], [xa, y1, zb], [xb, y1, zb], [xb, y1, za]], [0, 1, 0],
-        [up(xa, za), up(xa, zb), up(xb, zb), up(xb, za)], [TOP_TONE, TOP_TONE, TOP_TONE, TOP_TONE],
+        [up(xa, za), up(xa, zb), up(xb, zb), up(xb, za)], [topTone, topTone, topTone, topTone],
         [pavingTint(xa, za), pavingTint(xa, zb), pavingTint(xb, zb), pavingTint(xb, za)],
       );
     }
   const stone = sets.stone;
-  stone.quad(
-    [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0],
-    [[x0 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z1 / rs + ov], [x0 / rs + ou, z1 / rs + ov]], [BOTTOM_TONE, BOTTOM_TONE, BOTTOM_TONE, BOTTOM_TONE],
-  );
-  // the four walls, in rows (the tone is a straight fall over SIDE_FALL metres, so a row ends there)
+  if (faces.has('-y')) pavingFace(sets.paving, '-y', r, y0, y1, ou, ov, flat ?? BOTTOM_TONE);
+  else
+    stone.quad(
+      [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0],
+      [[x0 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z0 / rs + ov], [x1 / rs + ou, z1 / rs + ov], [x0 / rs + ou, z1 / rs + ov]], [flat ?? BOTTOM_TONE, flat ?? BOTTOM_TONE, flat ?? BOTTOM_TONE, flat ?? BOTTOM_TONE],
+    );
+  // the four walls, in rows (the tone is a straight fall over SIDE_FALL metres, so a row ends there); the ones that are up in some pose are paving
   const e = (n: V3) => (o.turning ? turningExposure(o.turning) : sunExposure(n));
   const rows = [y1];
-  if (y0 < y1 - SIDE_FALL) rows.push(y1 - SIDE_FALL);
+  if (flat === null && y0 < y1 - SIDE_FALL) rows.push(y1 - SIDE_FALL);
   rows.push(y0);
-  walls(stone, r, rows, (n, y) => wallTone(y1, y, e(n)), ou, ov);
+  walls(stone, r, rows, (n, y) => flat ?? wallTone(y1, y, e(n)), ou, ov, faces);
+  for (const f of ['+x', '-x', '+z', '-z'] as const) if (faces.has(f)) pavingFace(sets.paving, f, r, y0, y1, ou, ov, flat ?? SIDE_TOP_TONE);
   const kind = o.storeys ? hasStoreys(b, drawMin) : null;
   if (kind) storeys(sets, r, y0, y1, e, ou, ov, kind === 'stone');
 }
 
-/** The side faces of a rectangle, from row to row; `tone(n, y)` is the vertex tone of a face at height y. */
-function walls(acc: Acc, r: Rect, rows: readonly number[], tone: (n: V3, y: number) => number, ou: number, ov: number): void {
+/**
+ * A face of a box in the paving, cut into cells of PAVING_CELL metres on the texture's own repeat like a top, each corner with the tint of its place, at one tone.
+ * A side or the underside of the box between heights y0 and y1: the paving of a face that is a deck in some pose of its group (the top is cut in `addBox`).
+ */
+function pavingFace(acc: Acc, f: Exclude<Face, '+y'>, r: Rect, y0: number, y1: number, ou: number, ov: number, tone: number): void {
+  // each face: where (u, v) of its plane is in space, and the extents of u and v. The axes are ordered so that u x v is the outward normal, which makes
+  // the quad u0v0, u1v0, u1v1, u0v1 counter-clockwise seen from outside.
+  const spec: Record<Exclude<Face, '+y'>, { at: (u: number, v: number) => V3; u: [number, number]; v: [number, number] }> = {
+    '-y': { at: (u, v) => [u, y0, v], u: [r.x0, r.x1], v: [r.z0, r.z1] },
+    '+x': { at: (u, v) => [r.x1, u, v], u: [y0, y1], v: [r.z0, r.z1] },
+    '-x': { at: (u, v) => [r.x0, v, u], u: [r.z0, r.z1], v: [y0, y1] },
+    '+z': { at: (u, v) => [u, v, r.z1], u: [r.x0, r.x1], v: [y0, y1] },
+    '-z': { at: (u, v) => [v, u, r.z0], u: [y0, y1], v: [r.x0, r.x1] },
+  };
+  const s = spec[f];
+  const us = cutLines(s.u[0], s.u[1], ou);
+  const vs = cutLines(s.v[0], s.v[1], ov);
+  const rt = PAVING_REPEAT;
+  const uv = (u: number, v: number): [number, number] => [u / rt + ou, v / rt + ov];
+  for (let i = 0; i + 1 < us.length; i++)
+    for (let j = 0; j + 1 < vs.length; j++) {
+      const [ua, ub, va, vb] = [us[i], us[i + 1], vs[j], vs[j + 1]];
+      acc.quad([s.at(ua, va), s.at(ub, va), s.at(ub, vb), s.at(ua, vb)], FACE_NORMAL[f], [uv(ua, va), uv(ub, va), uv(ub, vb), uv(ua, vb)], [tone, tone, tone, tone], [pavingTint(ua, va), pavingTint(ub, va), pavingTint(ub, vb), pavingTint(ua, vb)]);
+    }
+}
+
+/** The side faces of a rectangle, from row to row; `tone(n, y)` is the vertex tone of a face at height y. `skip`: the faces that are drawn elsewhere. */
+function walls(acc: Acc, r: Rect, rows: readonly number[], tone: (n: V3, y: number) => number, ou: number, ov: number, skip: ReadonlySet<Face> = new Set()): void {
   const rs = STONE_REPEAT;
-  for (const w of sidesOf(r))
+  for (const w of sidesOf(r)) {
+    if (skip.has(w.name)) continue;
     for (let k = 0; k + 1 < rows.length; k++) {
       const hi = rows[k];
       const lo = rows[k + 1];
@@ -326,6 +389,7 @@ function walls(acc: Acc, r: Rect, rows: readonly number[], tone: (n: V3, y: numb
         [tone(w.n, lo), tone(w.n, lo), tone(w.n, hi), tone(w.n, hi)],
       );
     }
+  }
 }
 
 /** A flat face of a rectangle at height y, facing up or down. */
@@ -621,12 +685,11 @@ export class LevelView {
     const stone = own(kit?.material('M_stone'), M.slabSide, true);
     this.gilt = own(kit?.material('M_gilt'), M.brass, false);
     this.bronze = own(kit?.material('M_bronze_dark') ?? kit?.material('M_bronze_trim'), M.slate, false);
-    // The boxes' looks: stone and paving boxes are drawn in the kit's paving (tops) and stone (walls); 'gilt' is the kit's gilt (so
-    // the spire's crown takes the sky like the rings), 'dark' its dark bronze, 'brass' the game's brass (a darker gold than the
-    // gilt: it has no extra reflection of the sky, so the gilt stays the brightest accent).
-    const brass = own(M.brass, M.brass, false);
-    brass.color.multiplyScalar(BRASS_TONE);
-    this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass };
+    // The boxes' looks: stone and paving boxes are drawn in the kit's paving (tops) and stone (walls); 'gilt' is the kit's gilt for
+    // small accents (it takes the sky like the rings), 'dark' its dark bronze. 'brass' (the machinery: arms, shutters, poles, lift
+    // decks) is dark bronze too, after the brief (dark bronze for posts, rails and the bodies of what is operated; gilt only for
+    // ornament, cyan for what can be operated): a saturated brass read as yellow plastic over the whole area (2026-11-30 review).
+    this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass: this.bronze };
 
     // static boxes: a mesh per material (paving tops, stone walls, and the metals that are used); supports reach down to the city's ground
     const statics = level.boxes.filter((b) => b.group === undefined);
@@ -663,7 +726,7 @@ export class LevelView {
       this.holders.set(gd.id, holder);
       this.root.add(holder);
       const boxes = level.boxes.filter((b) => b.group === gd.id);
-      this.addBoxMeshes(holder, boxGeometries(boxes, undefined, { turning: gd.kind === 'turn' ? gd.axis : undefined }));
+      this.addBoxMeshes(holder, boxGeometries(boxes, undefined, gd.kind === 'turn' ? { turning: gd.axis, up: upFaces(gd) } : {}));
       if (kit) {
         const flushNone = () => false;
         const all = { edges: [] as THREE.Matrix4[], corners: [] as THREE.Matrix4[], edgeTurns: [] as number[], cornerTurns: [] as number[] };
