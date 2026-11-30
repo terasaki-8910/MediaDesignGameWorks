@@ -6,6 +6,7 @@ import type { LevelDef } from '../types.ts';
 /** How to load each open level. Add a level here (its file under src/open/levels) and `?stage=<id>` plays it. */
 const LOADERS: Readonly<Record<string, () => Promise<LevelDef>>> = {
   playground: () => import('./playground.ts').then((m) => m.playground),
+  area3: () => import('./area3.ts').then((m) => m.area3),
 };
 
 /** The ids of the open levels, in the order they were added. */

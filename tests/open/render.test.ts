@@ -223,10 +223,11 @@ test('a damaged, foreign or blocked store is no saved run, and never throws', ()
 
 // --- the registry ---------------------------------------------------------------------------------------------------------------
 
-test('?stage= is an open level only when the registry has it; area3 falls back to area1 until it does', async () => {
+test('?stage= is an open level only when the registry has it', async () => {
   assert.equal(isOpenLevel('playground'), true);
-  assert.equal(isOpenLevel('area3'), false, 'no area3 level yet: the stage files take it');
+  assert.equal(isOpenLevel('area3'), true);
   for (const id of ['area1', 'proto', '', null, undefined, 'toString', '__proto__', 'constructor']) assert.equal(isOpenLevel(id), false, String(id));
   assert.equal((await loadOpenLevel('playground')).id, 'playground');
+  assert.equal((await loadOpenLevel('area3')).id, 'area3');
   await assert.rejects(loadOpenLevel('nope'));
 });
