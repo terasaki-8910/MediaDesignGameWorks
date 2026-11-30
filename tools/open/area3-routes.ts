@@ -17,7 +17,7 @@ export const toHub: RouteStep[] = [
 
 // --- NW: the fold workshop, from the plaza's NW corner to the keystone k_nw ---------------------------------------------------
 
-/** D is lowered from the yard, T is turned twice to face the tower, S is opened from L1, A is ridden. `skip` leaves a fold out. */
+/** D is lowered from the yard, T is turned twice to face the tower, S is opened from L1, A is ridden, then the keep is climbed. `skip` leaves a fold out. */
 export function nwRoute(skip: { d?: boolean; t?: boolean; s?: boolean; a?: boolean } = {}): RouteStep[] {
   const steps: RouteStep[] = [];
   // the plaza's NW corner, west along the first bridge, north along the second, into the yard
@@ -45,24 +45,45 @@ export function nwRoute(skip: { d?: boolean; t?: boolean; s?: boolean; a?: boole
   // S: its handle is on L1 (open it now, or come back down for it)
   steps.push({ kind: 'go', to: [-91.8, 12, -45.5], tol: 0.4, stop: true });
   if (!skip.s) steps.push({ kind: 'turn', dir: 1 });
-  // three jump + mantle steps of 3 m, then the arm pillar
-  steps.push({ kind: 'go', to: [-93.3, 12, -49.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 15, -51.5] });
-  steps.push({ kind: 'go', to: [-93.3, 15, -52.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 18, -54.5] });
-  steps.push({ kind: 'go', to: [-93.3, 18, -55.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 21, -57.5] });
-  steps.push({ kind: 'go', to: [-93.3, 21, -58.6], tol: 0.25, stop: true });
-  steps.push({ kind: 'jump', toward: [-93.3, 24, -60.5] });
-  // A: step onto the arm, ride a quarter turn north, walk to L2
-  steps.push({ kind: 'go', to: [-91.6, 24.4, -62], tol: 0.4, stop: true });
+  // west along the south band: three jump + mantle blocks of 3 m, then the arm pillar P
+  steps.push({ kind: 'go', to: [-96.0, 12, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.4, 15, -44] });
+  steps.push({ kind: 'go', to: [-98.0, 15, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-99.4, 18, -44] });
+  steps.push({ kind: 'go', to: [-100.0, 18, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-101.4, 21, -44] });
+  steps.push({ kind: 'go', to: [-102.0, 21, -44], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-103.4, 24, -44] });
+  // A: step onto the arm's root (it points west), ride a quarter turn north, walk to L2
+  steps.push({ kind: 'go', to: [-106.6, 24.4, -44], tol: 0.4, stop: true });
   if (!skip.a) steps.push({ kind: 'turn', dir: 1 });
-  steps.push({ kind: 'go', to: [-93.3, 24.4, -72], tol: 0.8 });
-  steps.push({ kind: 'go', to: [-94.5, 24, -77], tol: 0.6 });
-  // the stair: 54 steps up the tower face, then west onto the tower top and the keystone
-  steps.push({ kind: 'go', to: [-94.8, 48, -106.3], tol: 0.4, timeout: 60 });
-  steps.push({ kind: 'go', to: [-98, 48, -106.3], tol: 0.5 });
-  steps.push({ kind: 'go', to: [-99, 48, -100], tol: 0.5 });
+  steps.push({ kind: 'go', to: [-105.4, 24.4, -54], tol: 0.8 });
+  steps.push({ kind: 'go', to: [-105.0, 24, -58], tol: 0.6 });
+  // through the door (S), into the keep's courtyard
+  steps.push({ kind: 'go', to: [-100.8, 24, -57.2], tol: 0.5 });
+  steps.push({ kind: 'go', to: [-92.9, 24, -58.0], tol: 0.25, stop: true });
+  // the columns up the east wall going south: 27, 30, 33, 36
+  steps.push({ kind: 'jump', toward: [-91.4, 27, -58.0] });
+  steps.push({ kind: 'go', to: [-91.4, 27, -55.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 30, -54.5] });
+  steps.push({ kind: 'go', to: [-91.4, 30, -53.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 33, -52.5] });
+  steps.push({ kind: 'go', to: [-91.4, 33, -51.9], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-91.4, 36, -50.5] });
+  // west along the south wall: 39, 42
+  steps.push({ kind: 'go', to: [-92.0, 36, -50.4], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-93.4, 39, -50.4] });
+  steps.push({ kind: 'go', to: [-94.0, 39, -50.4], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-95.4, 42, -50.4] });
+  // the narrow ledge north along the west wall, then a sprint over the 6 m gap
+  steps.push({ kind: 'go', to: [-99.5, 42, -51.0], tol: 0.4, stop: true });
+  steps.push({ kind: 'jump', toward: [-99.5, 42, -62.2], sprint: true, coyote: 2, timeout: 6 });
+  // the last column (45) against the north wall, and the wall-walk (48)
+  steps.push({ kind: 'go', to: [-99.9, 42, -62.2], tol: 0.3, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.6, 45, -62.2] });
+  steps.push({ kind: 'go', to: [-97.6, 45, -62.6], tol: 0.25, stop: true });
+  steps.push({ kind: 'jump', toward: [-97.6, 48, -64.2] });
+  steps.push({ kind: 'go', to: [-89.4, 48, -64], tol: 0.5 });
   steps.push({ kind: 'expect', objective: 'k_nw' });
   return steps;
 }

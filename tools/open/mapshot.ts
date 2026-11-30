@@ -16,7 +16,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { BoxDef, GroupDef, LevelDef, V3 } from '../../src/open/types.ts';
 import { turnPoseBoxes, type TurnGroupDef } from '../../src/open/world.ts';
-import { runRoute, type RouteStep } from '../../src/open/bot.ts';
+import { giveKeystones, levelWithKeystones, runRoute, type RouteStep } from '../../src/open/bot.ts';
+import { OpenWorld } from '../../src/open/world.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +28,8 @@ export interface MapRoute {
   /** Where it starts (default: the spawn). */
   start?: V3;
   maxSeconds: number;
+  /** The keystones the player has at the start (the level gets stand-ins when it has fewer: `levelWithKeystones`). */
+  keystones?: number;
 }
 
 interface DrawBox {
@@ -295,9 +298,13 @@ export function elevationSvg(level: LevelDef, dir: 'n' | 'w', opts: PlanOptions 
 /** The path of a route: the feet position at every tick. */
 export function routePath(level: LevelDef, r: MapRoute): { id: string; path: V3[]; ok: boolean; reason: string } {
   const path: V3[] = [];
-  const res = runRoute(level, r.steps, {
+  const lv = r.keystones ? levelWithKeystones(level, r.keystones) : level;
+  const world = new OpenWorld(lv);
+  if (r.keystones) giveKeystones(world, r.keystones);
+  const res = runRoute(lv, r.steps, {
     maxSeconds: r.maxSeconds,
     start: r.start,
+    world,
     observe: (_w, p) => {
       path.push([p.feet[0], p.feet[1], p.feet[2]]);
     },

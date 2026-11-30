@@ -125,9 +125,15 @@ export function describe(r: TrialResult): string {
 /**
  * A bot that tries to climb a wall: it runs at it along `dir`, starting `jumps` jumps, each pressed when the player is `lead` metres
  * from the point where it stops (or at once when `lead` is 0), holding the button for `hold` seconds, and keeps pushing into the wall.
+ * With `until` the attempt stops at the first moment it stands on a box for which `until(id)` holds.
  * Returns the highest feet y and the boxes stood on.
  */
-export function climbAttempt(level: LevelDef, start: V3, dir: [number, number], o: { sprint: boolean; period: number; hold: number; firstAt: number; seconds?: number; world?: OpenWorld }): { maxY: number; stood: string[]; mantles: number } {
+export function climbAttempt(
+  level: LevelDef,
+  start: V3,
+  dir: [number, number],
+  o: { sprint: boolean; period: number; hold: number; firstAt: number; seconds?: number; world?: OpenWorld; until?: (id: string) => boolean },
+): { maxY: number; stood: string[]; mantles: number } {
   const s = new Sim(level, start);
   if (o.world) s.world = o.world.clone();
   s.settle();
@@ -144,6 +150,7 @@ export function climbAttempt(level: LevelDef, start: V3, dir: [number, number], 
     if (s.p.grounded && s.p.groundBox !== null && stood[stood.length - 1] !== s.p.groundBox) stood.push(s.p.groundBox);
     if (s.p.feet[1] > maxY) maxY = s.p.feet[1];
     if (s.events.some((e) => e.type === 'respawn')) break;
+    if (o.until && s.p.grounded && s.p.groundBox !== null && o.until(s.p.groundBox)) break;
   }
   return { maxY, stood, mantles: s.count('mantle') };
 }

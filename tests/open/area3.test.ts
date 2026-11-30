@@ -44,7 +44,7 @@ test('the fixed landmarks are where the design puts them', (t) => {
   // the spawn faces the spire (north, -z) from 80 m south of it
   assert.equal(area3.spawn.yaw, 0);
   // the tops the design names
-  const tops: Record<string, number> = { se_r1: 8, se_r2: 10.5, se_r3: 13, se_r4: 16, se_r5: 18, se_r6: 21, se_dome: 26, se_drum: 34, se_lantern: 40, nw_l1: 12, nw_p: 24, nw_l2: 24, nw_tower: 48 };
+  const tops: Record<string, number> = { se_r1: 8, se_r2: 10.5, se_r3: 13, se_r4: 16, se_r5: 18, se_r6: 21, se_dome: 26, se_drum: 34, se_lantern: 40, nw_l1: 12, nw_p: 24, nw_l2: 24, nw_base: 24, nw_kw_n: 48 };
   for (const [id, top] of Object.entries(tops)) assert.equal(box(id).max[1], top, id);
   t.diagnostic(`${area3.boxes.length} boxes, ${area3.groups.length} groups, ${area3.handles.length} handles, ${area3.anchors.length} rings, ${area3.objectives.length} objectives`);
 });
@@ -98,7 +98,7 @@ test('everything stands on something: masses reach the city below, thin decks ge
 });
 
 test('stair risers are at most 0.45 m, climbs at most 1.4 m, and the shutter and the raised bridge are walls of 4 m or more', () => {
-  const families: [string, number][] = [['ab_', 10], ['nw_t_s', 15], ['nw_st_', 54], ['se_st_', 5]];
+  const families: [string, number][] = [['ab_', 10], ['nw_t_s', 15], ['se_st_', 5]];
   for (const [prefix, n] of families) {
     const steps = area3.boxes.filter((b) => b.id.startsWith(prefix));
     assert.equal(steps.length, n, prefix);
@@ -127,7 +127,7 @@ test('labels in both languages: handles, groups (with a label for every state), 
     }
   }
   for (const o of area3.objectives) both(o.label, `objective ${o.id}`);
-  for (const id of ['arr', 'plaza', 'spire', 'crown', 'nw_yard', 'nw_pe', 'nw_t', 'nw_l1', 'nw_p', 'nw_l2', 'nw_tower', 'nw_floor', 'se_r1', 'se_r2', 'se_r3', 'se_r4', 'se_r5', 'se_r6', 'se_dome', 'se_drum', 'se_lantern']) both(box(id).label, `box ${id}`);
+  for (const id of ['arr', 'plaza', 'spire', 'crown', 'nw_yard', 'nw_pe', 'nw_t', 'nw_l1', 'nw_p', 'nw_l2', 'nw_base', 'nw_kw_n', 'nw_floor', 'se_r1', 'se_r2', 'se_r3', 'se_r4', 'se_r5', 'se_r6', 'se_dome', 'se_drum', 'se_lantern']) both(box(id).label, `box ${id}`);
 });
 
 test('every ring has a one-line comment saying what it is for, and a short range only where the comment says why', () => {
@@ -157,7 +157,7 @@ test('landmarks: from the spawn the spire, its crown and both keystones are in s
 });
 
 test('every fold can be undone: each handle turns its group back to where it was (the arm from the arm itself)', () => {
-  const stand = (id: string): V3 => ({ h_d: [-50.2, 6, -47.5], h_t: [-67, 6, -41.6], h_s: [-91.8, 12, -45.5], h_a: [-91.6, 24.4, -61.8] } as Record<string, V3>)[id];
+  const stand = (id: string): V3 => ({ h_d: [-50.2, 6, -47.5], h_t: [-67, 6, -41.6], h_s: [-91.8, 12, -45.5], h_a: [-106.6, 24.4, -44] } as Record<string, V3>)[id];
   const cases: [string, string, number[]][] = [
     // handle, group, the directions pressed (then the reverse of each, in reverse order)
     ['h_d', 'g_d', [1]],
@@ -178,7 +178,7 @@ test('every fold can be undone: each handle turns its group back to where it was
     // the arm is ridden: the player moves with it; walk back to the handle's side of the beam before undoing
     if (group === 'g_a') {
       assert.equal(s.world.groupIndex(group), 1, 'the arm points north');
-      s.p.feet = [-93.3, 24.4, -62.6];
+      s.p.feet = [-105.4, 24.4, -43.4];
       s.p.vel = [0, 0, 0];
       s.run(3);
     }
@@ -253,9 +253,9 @@ test('ring proximity: no ring within 30 m of the near side of a fold gate (D, A,
     // the yard's west edge, along the hinge
     g_d: [[-52, 6, -54], [-52, 6, -44], [-52, 6, -34], [-46, 6, -44], [-40, 6, -44]],
     // the pillar's top, where the player stands before riding the arm
-    g_a: [[-93.3, 24, -62], [-93.3, 24, -59.5], [-93.3, 24, -64.5], [-91.5, 24.4, -62]],
-    // the terrace in front of the shutter
-    g_s: [[-94.5, 24, -77], [-94.5, 24, -75], [-91.5, 24, -77], [-91.5, 24, -75]],
+    g_a: [[-105.4, 24, -44], [-105.4, 24, -46.6], [-107.5, 24, -42], [-103, 24, -42], [-106.6, 24.4, -44]],
+    // the terrace in front of the door of the shutter
+    g_s: [[-105, 24, -58], [-105, 24, -62], [-107.5, 24, -58], [-107.5, 24, -63.5]],
   };
   const cands = new Map<string, number>();
   for (const [gate, pts] of Object.entries(near))
