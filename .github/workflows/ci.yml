@@ -49,7 +49,7 @@ jobs:
           - name: b
             scripts: ui soundness
           - name: c
-            scripts: feel drag
+            scripts: feel drag chain
           - name: d
             scripts: preview playthrough
           - name: e

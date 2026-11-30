@@ -42,7 +42,19 @@ export interface TitleOptions {
   onConsent(v: boolean): void;
   onStart(): void;
   onSettings(): void;
+  /** Arriving from another area: the title is that area's card (its name over its line), with no revision notes and no consent box. */
+  area?: { name: string; sub: string };
+  /** A saved way on: one more button under Start. */
+  next?: { label: string; onSelect(): void };
 }
+
+/** The way on from the clear screen: its button (the one primary action there) and what it does, given what the form holds and whether it was sent. */
+export interface ClearNext {
+  label: string;
+  onNext(feedback: ClearFeedback, sent: boolean): void;
+}
+
+export interface ClearFeedback { fun?: number; difficulty?: number; clarity?: number; text?: string }
 
 const START_LABEL = '歩きはじめる';
 const LOADING_LABEL = '読み込み中…';
@@ -199,8 +211,8 @@ export class Hud {
     t.innerHTML = '';
     const main = h('div', 'title-main');
     main.append(
-      h('h1', '', 'FOLD <span>/</span> CITY'),
-      h('p', 'sub', '折り畳まれた都市を歩き、建築を折り直して道を作る'),
+      h('h1', '', o.area ? escapeHtml(o.area.name) : 'FOLD <span>/</span> CITY'),
+      h('p', 'sub', o.area ? escapeHtml(o.area.sub) : '折り畳まれた都市を歩き、建築を折り直して道を作る'),
     );
 
     const start = button(o.ready ? START_LABEL : LOADING_LABEL, 'btn primary');
@@ -216,19 +228,30 @@ export class Hud {
     const secondary = h('div', 'secondary');
     secondary.append(controls, settings);
     const actions = h('div', 'title-actions');
-    actions.append(start, secondary);
+    actions.append(start);
+    if (o.next) {
+      const more = button(o.next.label);
+      more.addEventListener('click', () => o.next!.onSelect());
+      actions.append(more);
+    }
+    actions.append(secondary);
 
-    const consent = h('label', 'consent');
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.checked = o.consent;
-    box.addEventListener('change', () => o.onConsent(box.checked));
-    consent.append(box, h('span', '', '匿名のプレイデータ（操作の回数・時間・おおまかな位置）を送信し、AIによる都市の改訂に使うことに協力する。個人を特定する情報は集めません。'));
-    main.append(actions, consent);
-
-    t.append(main, this.revisionPanel(o));
+    if (o.area) {
+      main.append(actions);
+      t.append(main);
+      this.consentBox = null;
+    } else {
+      const consent = h('label', 'consent');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = o.consent;
+      box.addEventListener('change', () => o.onConsent(box.checked));
+      consent.append(box, h('span', '', '匿名のプレイデータ（操作の回数・時間・おおまかな位置）を送信し、AIによる都市の改訂に使うことに協力する。個人を特定する情報は集めません。'));
+      main.append(actions, consent);
+      t.append(main, this.revisionPanel(o));
+      this.consentBox = box;
+    }
     this.startBtn = start;
-    this.consentBox = box;
     this.titleShown = true;
     t.inert = !!this.dialog;
     t.style.display = '';
@@ -519,8 +542,8 @@ export class Hud {
   }
 
   clear(
-    stats: ClearStats, onFeedback: (f: { fun?: number; difficulty?: number; clarity?: number; text?: string }) => void, onAgain: () => void,
-    heading = '第一区画 踏破',
+    stats: ClearStats, onFeedback: (f: ClearFeedback) => void, onAgain: () => void,
+    heading = '第一区画 踏破', next?: ClearNext,
   ) {
     this.clearEl.innerHTML = '';
     const box = dialogBox(heading, 'wide');
@@ -529,7 +552,7 @@ export class Hud {
       .map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>${fmt(s.sec)}${s.best !== undefined ? `<span class="best">ベスト ${fmt(s.best)}</span>` : ''}</td><td>変形 ${s.actions} 回（最短 ${s.optimal}）</td></tr>`)
       .join('');
     box.append(h('div', '', `<table>${rows}<tr><td>合計</td><td>${fmt(stats.totalSec)}</td><td></td></tr></table>`));
-    const fb: { fun?: number; difficulty?: number; clarity?: number; text?: string } = {};
+    const fb: ClearFeedback = {};
     const rating = (label: string, key: 'fun' | 'difficulty' | 'clarity') => {
       const r = h('div', 'row rating-row');
       const g = h('div', 'rating');
@@ -557,8 +580,11 @@ export class Hud {
     const ta = Object.assign(document.createElement('textarea'), { rows: 2, maxLength: 200, placeholder: '感想（任意・200字まで）' });
     ta.setAttribute('aria-label', '感想');
     box.append(ta);
-    const send = button('送信して終える', 'btn primary');
+    // with a way on, that is the one primary action: sending is one of the quiet ones
+    const send = button('送信して終える', next ? 'btn' : 'btn primary');
+    let sent = false;
     send.addEventListener('click', () => {
+      sent = true;
       onFeedback({ ...fb, text: ta.value.trim() || undefined });
       send.textContent = 'ありがとうございました';
       send.disabled = true;
@@ -567,6 +593,11 @@ export class Hud {
     again.addEventListener('click', () => onAgain());
     const actions = h('div', 'actions');
     actions.append(again, send);
+    if (next) {
+      const go = button(next.label, 'btn primary');
+      go.addEventListener('click', () => next.onNext({ ...fb, text: ta.value.trim() || undefined }, sent));
+      actions.append(go);
+    }
     box.append(actions);
     this.clearEl.append(box);
     this.openDialog(this.clearEl, null, box); // no light dismiss: the buttons are the way on

@@ -3,8 +3,9 @@ import { VirtualClock } from './game/clock.ts';
 import { DEMO_DEFAULTS, type DemoOptions } from './game/demo.ts';
 import { Game } from './game/game.ts';
 import { Hud } from './game/hud.ts';
+import { RUNTIME_STAGES } from './game/progress.ts';
 import { createShots } from './game/shots.ts';
-import { pickStage } from './game/stageSelect.ts';
+import { pickStage, stageIdOf } from './game/stageSelect.ts';
 import revision from './revision.json';
 import tunables from './stages/tunables.json';
 import type { Tunables } from './core/tunables.ts';
@@ -20,6 +21,8 @@ const hudRoot = document.getElementById('hud')!;
 const params = new URLSearchParams(location.search);
 const picked = pickStage(stageFiles, params.get('stage'));
 if (picked.warning) console.warn(picked.warning);
+// the stages the way on from one area to the next can lead to: the files above, and the ones that are played by another runtime
+const available: ReadonlySet<string> = new Set([...Object.keys(stageFiles).map(stageIdOf), ...RUNTIME_STAGES]);
 const isTouchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
 
 // ?demo=1 plays by itself (timings: &title= &establish= &browse= &hold= &end= in seconds);
@@ -51,7 +54,10 @@ if (isTouchOnly && !demo && !shots) {
   const game = new Game(
     canvas,
     hudRoot,
-    { stage: picked.stage, tunables: tunables as Tunables, revision, build: __BUILD__ },
+    {
+      stage: picked.stage, tunables: tunables as Tunables, revision, build: __BUILD__,
+      area: { id: picked.id, from: params.get('from'), available },
+    },
     { demo, capture: capture || shots, shots },
   );
   if (demo) document.body.classList.add('demo');
