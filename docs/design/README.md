@@ -51,6 +51,10 @@ ChatGPT との壁打ちで作成された企画・技術設計書 v0.1 を検証
 
 - 区画のつながり：`src/main.ts`、`src/game/stageSelect.ts`、`src/game/game.ts`、`src/game/hud.ts`、`src/styles.css`、新しい `src/game/progress.ts`、e2e。
 - 第三区画：`src/open/` とそのテストだけ。`?stage=area3` の入口（`main.ts`）は、つながりの作業をマージしてから足す。
+- 第三区画の実行系と地図を並行するとき（2026-11-30、コアとつながりはマージ済み）：
+  - 実行系：`src/open/` の `main.ts`、`game.ts`、`render.ts`、`controls.ts`、`hud.ts`、`save.ts`、`open.css`、`levels/index.ts`、それに `src/main.ts`、`src/game/camera.ts`（既定は変えない）、`src/game/hud.ts`（後方互換）、`tests/e2e/open.cjs`。
+  - 地図：`src/open/levels/area3.ts`、`tests/open/area3*.test.ts`、`tools/open/`、`src/open/bot.ts` と `check.ts` への後方互換の追加。
+  - 背景の峡谷は、この辺りで壁がわずかに内へ傾き（96〜98°）、壁の建物が内へ突き出す。地図の中身は |z + 7.5| ≤ 100 m に収める。
 
 ---
 
