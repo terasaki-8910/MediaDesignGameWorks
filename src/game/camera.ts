@@ -7,6 +7,23 @@ import type { SunView } from './look.ts';
 
 export interface CameraSettings { sensitivity: number; invertY: boolean; reduceMotion: boolean; distance: number }
 
+/**
+ * An optional setup of the follow camera for a runtime with a freer view than the grid game's (the open runtime, src/open): how far
+ * the mouse may tip the camera each way, and what keeps it above the floor the player stands on when it looks up. Without one the
+ * camera is what areas 1 and 2 have: pitch from -0.25 to 1.25, nothing else.
+ */
+export interface FollowRange {
+  /** The lowest pitch (radians, negative: the camera below the player, looking up) and the highest. */
+  pitchMin: number;
+  pitchMax: number;
+  /**
+   * Looking up, the camera would stand below the floor (it hangs behind the player on a line that goes down), and the ray to it
+   * would pull it into the avatar. From pitch 0 to `pitchMin` the look target rises by up to `raise` metres and the distance
+   * shrinks to `shorten` times itself.
+   */
+  lookUp?: { raise: number; shorten: number };
+}
+
 /** The lens of the follow camera: what Engine.resize sets (62 degrees; 72 in a tall frame). The diorama's narrow lens eases to and from this. */
 const FOLLOW_FOV = { wide: 62, tall: 72 };
 /** How long the camera takes into the diorama and back out of it, in seconds (a cut under reduceMotion). */
@@ -46,10 +63,12 @@ export class CameraRig {
   swayWanted = 0;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly colliders: () => THREE.Object3D[];
+  private readonly range: FollowRange | null;
 
-  constructor(camera: THREE.PerspectiveCamera, colliders: () => THREE.Object3D[]) {
+  constructor(camera: THREE.PerspectiveCamera, colliders: () => THREE.Object3D[], range?: FollowRange) {
     this.camera = camera;
     this.colliders = colliders;
+    this.range = range ?? null;
     this.fov = camera.fov;
   }
 
@@ -114,9 +133,11 @@ export class CameraRig {
     if (allowLook) {
       this.yaw -= input.mouseDX * 0.0024 * s.sensitivity;
       this.pitch += input.mouseDY * 0.0024 * s.sensitivity * (s.invertY ? -1 : 1);
-      this.pitch = Math.min(1.25, Math.max(-0.25, this.pitch));
+      this.pitch = Math.min(this.range?.pitchMax ?? 1.25, Math.max(this.range?.pitchMin ?? -0.25, this.pitch));
     }
-    const target = player.clone().add(new THREE.Vector3(0, 1.6, 0));
+    // (looking up, with a FollowRange that asks for it: how far down the pitch is, 0 to 1)
+    const up = this.range?.lookUp && this.range.pitchMin < 0 && this.pitch < 0 ? Math.min(1, this.pitch / this.range.pitchMin) : 0;
+    const target = player.clone().add(new THREE.Vector3(0, 1.6 + (up ? this.range!.lookUp!.raise * up : 0), 0));
     // a tall (phone-shaped) frame shows less to the sides, so stand further back
     const portrait = this.camera.aspect < 1;
     const mode: Mode = this.cinematic ? 'cinematic' : this.frame ? 'frame' : this.diorama ? 'diorama' : 'follow';
@@ -174,7 +195,7 @@ export class CameraRig {
         Math.sin(this.pitch),
         Math.cos(this.yaw) * Math.cos(this.pitch),
       );
-      let dist = s.distance * (portrait ? 1.15 : 1) * (1 + 0.12 * this.sway);
+      let dist = s.distance * (portrait ? 1.15 : 1) * (1 + 0.12 * this.sway) * (up ? 1 - (1 - this.range!.lookUp!.shorten) * up : 1);
       this.ray.set(target, off);
       this.ray.far = dist;
       const hit = this.ray.intersectObjects(this.colliders(), false)[0];
