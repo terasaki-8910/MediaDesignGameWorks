@@ -8,10 +8,10 @@ import { bearing, compassX, distanceLabel, wrapDeg } from '../../src/open/hud.ts
 import { isOpenLevel, loadOpenLevel } from '../../src/open/levels/index.ts';
 import { playground } from '../../src/open/levels/playground.ts';
 import {
-  BOTTOM_TONE, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, TOP_TONE, boxGeometries, corniceMatrices, craneGeometry, planSupports, uvOffset, wallTone,
+  BOTTOM_TONE, PAVING_CELL, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, SUN_FACE, SUN_FULL, TOP_TONE, TURNING_EXPOSURE, boxGeometries, corniceMatrices, craneGeometry, planSupports, sunExposure, turningExposure, uvOffset, wallTone,
 } from '../../src/open/render.ts';
 import { clearRun, loadRun, saveKey, saveRun, type RunStore } from '../../src/open/save.ts';
-import type { BoxDef, LevelDef } from '../../src/open/types.ts';
+import type { BoxDef, LevelDef, V3 } from '../../src/open/types.ts';
 import { box, mkLevel } from './helpers.ts';
 
 /** (positions, tones and UVs are stored as 32-bit floats) */
@@ -79,7 +79,7 @@ test('the playground: what it asks of the background', () => {
 
 // --- boxes -------------------------------------------------------------------------------------------------------------------
 
-/** The vertices of a geometry as { y, nx, ny, nz, tone, u, v }. */
+/** The vertices of a geometry as { x, y, z, n, tone, u, v }. */
 const vertices = (g: ReturnType<typeof boxGeometries>['stone']) => {
   const pos = g!.getAttribute('position');
   const nor = g!.getAttribute('normal');
@@ -88,34 +88,62 @@ const vertices = (g: ReturnType<typeof boxGeometries>['stone']) => {
   return Array.from({ length: pos.count }, (_, i) => ({ x: pos.getX(i), y: pos.getY(i), z: pos.getZ(i), n: [nor.getX(i), nor.getY(i), nor.getZ(i)], tone: col.getX(i), u: uv.getX(i), v: uv.getY(i) }));
 };
 
-test('a paving box: its top goes to the paving mesh at tone 1, everything else to the stone mesh; a stone box has no paving', () => {
+test("a paving box: its top goes to the paving mesh (cut into cells, at a tone of 1 or a little under), everything else to the stone mesh; a stone box's top is paving too", () => {
   const b: BoxDef = { id: 'p', min: [0, -1, 0], max: [8, 0, 8], look: 'paving' };
   const g = boxGeometries([b]);
-  assert.equal(g.paving!.getAttribute('position').count, 4, 'one quad: the top');
-  assert.ok(vertices(g.paving).every((v) => v.n[1] === 1 && near(v.tone, TOP_TONE) && v.y === 0));
+  const top = vertices(g.paving);
+  assert.ok(top.length >= 4 * (8 / PAVING_CELL) ** 2, 'cut into cells of PAVING_CELL metres');
+  assert.ok(top.every((v) => v.n[1] === 1 && v.tone <= TOP_TONE + 1e-4 && v.tone >= 0.85 * TOP_TONE && v.y === 0), 'tops face up, at the top tone times the tint (never above it, never more than 15 % under)');
   const stone = vertices(g.stone);
   assert.equal(stone.length, 20, 'the bottom and four walls');
   assert.ok(stone.filter((v) => v.n[1] === -1).every((v) => near(v.tone, BOTTOM_TONE)));
-  assert.ok(stone.filter((v) => v.n[1] === 0).every((v) => v.tone <= SIDE_TOP_TONE + 1e-4 && v.tone >= SIDE_LOW_TONE - 1e-4));
+  assert.ok(stone.filter((v) => v.n[1] === 0).every((v) => v.tone <= SIDE_TOP_TONE + 1e-4 && v.tone >= SIDE_LOW_TONE * SUN_FACE - 1e-4));
   const s = boxGeometries([{ id: 's', min: [0, 0, 0], max: [4, 2, 4], look: 'stone' }]);
-  assert.equal(s.paving, null);
-  assert.equal(s.stone!.getAttribute('position').count, 24, 'six quads');
+  assert.ok(vertices(s.paving).every((v) => v.y === 2 && v.n[1] === 1), 'the walkable top of a stone box is paving, as the brief says');
+  assert.equal(s.stone!.getAttribute('position').count, 20, 'its bottom and four walls are stone');
+  const none = boxGeometries([{ id: 'n', min: [0, 0, 0], max: [4, 2, 4] }]);
+  assert.ok(none.paving && none.stone, 'no look is stone');
 });
 
-test('walls fall from 0.6 at the top edge to 0.35, twenty metres lower, and stay there: a tall wall has a row at that height', () => {
+test('walls: the tone falls from 0.6 at the top edge to 0.35, twenty metres lower, and a wall in the sun is cut to 0.3 of that', () => {
   assert.equal(wallTone(10, 10), SIDE_TOP_TONE);
   assert.equal(wallTone(10, 10 - SIDE_FALL), SIDE_LOW_TONE);
   assert.equal(wallTone(10, -100), SIDE_LOW_TONE);
   assert.ok(Math.abs(wallTone(10, 0) - 0.475) < 1e-9);
+  assert.ok(near(wallTone(10, 10, SUN_FULL), SIDE_TOP_TONE * SUN_FACE), 'a wall the sun reaches head on');
+  assert.ok(near(wallTone(10, 10, 0.87), SIDE_TOP_TONE * SUN_FACE), 'and anything more squarely facing it gets no more cut');
+  assert.ok(wallTone(10, 10, 0.1) < wallTone(10, 10, 0) && wallTone(10, 10, 0.3) < wallTone(10, 10, 0.1), 'in between the cut grows with the exposure');
+  // the sun comes from the south-west, 12 degrees up: the south face (+z) and the west face (-x) are lit, north and east are in shade
+  assert.ok(near(sunExposure([0, 0, 1]), 0.866, 1e-3) && near(sunExposure([-1, 0, 0]), 0.5, 1e-3));
+  assert.equal(sunExposure([0, 0, -1]), 0);
+  assert.equal(sunExposure([1, 0, 0]), 0);
   const tall = boxGeometries([{ id: 't', min: [0, -30, 0], max: [4, 10, 4], look: 'stone' }], () => -96);
   const walls = vertices(tall.stone).filter((v) => v.n[1] === 0);
   assert.deepEqual([...new Set(walls.map((v) => v.y))].sort((a, b) => a - b), [-96, -10, 10], 'rows at the top, 20 m lower, and the drawn bottom');
-  for (const v of walls) assert.ok(near(v.tone, wallTone(10, v.y)));
+  for (const v of walls) assert.ok(near(v.tone, wallTone(10, v.y, sunExposure(v.n as V3))));
+  const toneOf = (n: V3) => walls.find((v) => v.n[0] === n[0] && v.n[2] === n[2] && v.y === 10)!.tone;
+  assert.ok(toneOf([0, 0, 1]) < toneOf([0, 0, -1]) && toneOf([-1, 0, 0]) < toneOf([1, 0, 0]), 'a wall in the sun is darker than one in shade: the sun lights it about four times as hard as a top');
+  assert.ok(near(toneOf([0, 0, -1]), SIDE_TOP_TONE) && near(toneOf([1, 0, 0]), SIDE_TOP_TONE), "walls in shade keep the brief's 0.6");
   const thin = boxGeometries([{ id: 'u', min: [0, 0, 0], max: [4, 5, 4], look: 'stone' }]);
   assert.deepEqual([...new Set(vertices(thin.stone).filter((v) => v.n[1] === 0).map((v) => v.y))].sort(), [0, 5], 'a low wall has no extra row');
 });
 
-test('UVs are metres on each face\'s plane: paving every 4 m and stone every 3 m, with a per-box offset', () => {
+test('the walls of a group that turns about y have no side to the sun (the mean exposure); about x or z they keep the old tone: a wall there may become a deck', () => {
+  const b: BoxDef = { id: 'g', min: [0, 0, 0], max: [4, 5, 4], look: 'stone', group: 'g' };
+  const top = (axis: 'x' | 'y' | 'z') => {
+    const walls = vertices(boxGeometries([b], undefined, { turning: axis }).stone).filter((v) => v.n[1] === 0 && v.y === 5);
+    return [...new Set(walls.map((v) => v.tone.toFixed(4)))].map(Number);
+  };
+  const about = top('y');
+  assert.equal(about.length, 1, 'one tone for every side');
+  assert.ok(near(about[0], wallTone(5, 5, TURNING_EXPOSURE)));
+  assert.ok(TURNING_EXPOSURE > 0 && TURNING_EXPOSURE < sunExposure([0, 0, 1]));
+  for (const axis of ['x', 'z'] as const) assert.deepEqual(top(axis).map((t) => +t.toFixed(4)), [SIDE_TOP_TONE], `about ${axis}: 0.6, no cut`);
+  assert.equal(turningExposure('x'), 0);
+  assert.equal(turningExposure('y'), TURNING_EXPOSURE);
+});
+
+test("UVs are metres on each face's plane: paving every 4 m and stone every 3 m, with a per-box offset", () => {
   const [ou, ov] = uvOffset('p');
   assert.ok(ou >= 0 && ou < 1 && ov >= 0 && ov < 1);
   assert.notDeepEqual(uvOffset('p'), uvOffset('q'), 'neighbours do not line up');
@@ -132,9 +160,20 @@ test('UVs are metres on each face\'s plane: paving every 4 m and stone every 3 m
   assert.ok(near(width, 8 / STONE_REPEAT) && near(height, 1 / STONE_REPEAT), 'a wall: 3 m per repeat both ways');
 });
 
-test('every face is counter-clockwise seen from outside (its winding agrees with its normal)', () => {
-  const g = boxGeometries([{ id: 'p', min: [-3, -2, -5], max: [4, 6, 7], look: 'paving' }]);
-  for (const geo of [g.paving!, g.stone!]) {
+test('every face is counter-clockwise seen from outside (its winding agrees with its normal): boxes, storeys and metals', () => {
+  const g = boxGeometries(
+    [
+      { id: 'p', min: [-3, -2, -5], max: [4, 6, 7], look: 'paving' },
+      { id: 'm', min: [20, -40, -5], max: [26, 40, 7], look: 'stone' },
+      { id: 'r', min: [40, -40, -5], max: [46, 40, 7], look: 'paving' },
+      { id: 'g', min: [60, 0, 0], max: [64, 3, 4], look: 'gilt' },
+      { id: 'd', min: [70, 0, 0], max: [74, 3, 4], look: 'dark' },
+      { id: 'b', min: [80, 0, 0], max: [84, 3, 4], look: 'brass' },
+    ],
+    () => -96,
+    { storeys: true },
+  );
+  for (const geo of [g.paving!, g.stone!, g.gilt!, g.dark!, g.brass!]) {
     const pos = geo.getAttribute('position');
     const nor = geo.getAttribute('normal');
     const idx = geo.getIndex()!;
