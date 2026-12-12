@@ -1,0 +1,33 @@
+/* The open runtime's HUD (src/open/hud.ts): the compass and the crosshair. Only the tokens of styles.css: no colour or size of its own.
+   Cyan (--accent) is the crosshair when a ring is targeted, nothing else here. */
+
+/* the status line has two lines here: the level, and what is collected */
+.status-bar { white-space: pre-line; line-height: 1.6; }
+/* in a window narrower than about 740 px the compass (60vw, centred) would reach over the status line: it steps down below the compass and its labels */
+@media (max-width: 740px) { .status-bar { top: calc(var(--s-7) + var(--s-4)); } }
+
+.open-hud { position: absolute; inset: 0; pointer-events: none; }
+.open-hud.hidden { display: none; }
+
+.compass { position: absolute; top: var(--s-2); left: 50%; width: min(360px, 60vw); height: 28px; transform: translateX(-50%);
+  background: var(--scrim); border: 1px solid var(--hairline); }
+.compass-track { position: absolute; inset: 0; overflow: hidden; }
+.compass .tick, .compass .letter, .compass .mark { position: absolute; left: 50%; }
+.compass .tick { bottom: 0; width: 1px; height: 6px; margin-left: -0.5px; background: var(--hairline-strong); }
+.compass .tick.major { height: 10px; }
+.compass .letter { top: 0; width: 20px; margin-left: -10px; line-height: 26px; text-align: center; font-size: var(--fs-1); font-weight: 600; letter-spacing: 0; color: var(--text-2); }
+/* a mark: a diamond on the bar, and the distance (with the height difference when it is 3 m or more) just under it */
+.compass .mark { top: 0; width: 0; height: 100%; }
+.compass .diamond { position: absolute; left: -3.5px; top: calc(50% - 3.5px); width: 7px; height: 7px; background: var(--text-1); transform: rotate(45deg);
+  outline: 1px solid var(--bg); }
+.compass .dist { position: absolute; left: 0; top: calc(100% + var(--s-1)); transform: translateX(-50%); padding: 0 var(--s-1); white-space: nowrap;
+  font-size: var(--fs-1); line-height: 1.5; letter-spacing: .04em; color: var(--text-2); background: var(--scrim); font-variant-numeric: tabular-nums; }
+
+/* the crosshair: the dot of styles.css, with an edge so it reads on stone and on sky, cyan while a ring is targeted */
+.open-hud .crosshair { box-shadow: 0 0 0 1px var(--bg); transition: width .1s, height .1s, margin .1s; }
+.open-hud .crosshair.on { width: 8px; height: 8px; margin: -4px; background: var(--accent); }
+
+/* the clear screen's table: the total first, set apart; the last row is a row like the others */
+.modal table.rows tr:last-child td { border-bottom: 1px solid var(--hairline); font-weight: 400; }
+.modal table.rows tr.total td { font-weight: 600; }
+.modal table.rows td + td { text-align: right; }
