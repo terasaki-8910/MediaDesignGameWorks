@@ -17,8 +17,8 @@ import type { Quality } from './quality.ts';
  * Lights, haze and the haze floor now; the HDRI sky arrives later through the returned promise (the scene shows the
  * haze colour until then). The numbers are in look.ts.
  */
-export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: Quality) {
-  installHaze();
+export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: Quality, opts: { hazeLevel?: number } = {}) {
+  installHaze(opts.hazeLevel);
   scene.background = LOOK.hazeColor.clone();
   scene.fog = new THREE.FogExp2(LOOK.hazeColor, LOOK.hazeDistance);
   scene.add(hazeFloor());

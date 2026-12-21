@@ -67,6 +67,8 @@ export const PAVING_CELL = 2;
  * boxes side by side read as one. It goes into the stone mesh: no draw call is added (COPING_VERTS vertices a box).
  */
 export const COPING_H = 0.18;
+/** The top of a box that paves the city's own ground (BoxDef.ground): a street, a little darker than a deck in the sun. */
+export const GROUND_TONE = 0.8;
 export const COPING_OUT = 0.06;
 export const COPING_TONE = 1.25;
 export const COPING_UNDER_TONE = 0.18;
@@ -91,6 +93,8 @@ export const THIN = 3;
 export const SUPPORT_SPACING = 12;
 /** The half sides of the kit's piers (kitLayout.ts), and the platform side from which the thick one is used. */
 const PIER_HALF = { pier_a: 1.7, pier_b: 3.4 } as const;
+/** The half sides of the piers' shafts (pier.glb), below their capitals: what a walker on the final level's street meets. */
+export const PIER_SHAFT_HALF = { pier_a: 1.4, pier_b: 2.8 } as const;
 const BIG_PLATFORM = 8;
 /** pier_foot: half of its 16.8 m square at scale 1, and the clear space round it (keepout.ts: r = 8.4 * foot + 3). */
 const FOOT_HALF = 8.4;
@@ -132,7 +136,7 @@ export function planSupports(level: LevelDef): SupportPlan {
   const piers: PierSpot[] = [];
   const keepOut: KeepOut[] = [];
   for (const b of level.boxes) {
-    if (b.group !== undefined || b.look === 'none') continue; // (a box the city draws stands on the city's own ground already)
+    if (b.group !== undefined || b.look === 'none' || b.ground) continue; // (a box the city draws, or the paving of its streets, stands on the city's own ground already)
     const dx = b.max[0] - b.min[0];
     const dz = b.max[2] - b.min[2];
     const cx = (b.min[0] + b.max[0]) / 2;
@@ -142,7 +146,7 @@ export function planSupports(level: LevelDef): SupportPlan {
     const short = alongX ? dz : dx;
     const n = Math.max(1, Math.ceil(long / SUPPORT_SPACING));
     const spotsOf = alongX ? along(b.min[0], b.max[0], n).map((x) => ({ x, z: cz })) : along(b.min[2], b.max[2], n).map((z) => ({ x: cx, z }));
-    if (b.min[1] <= TALL_FROM) {
+    if (b.min[1] <= (level.tallFrom ?? TALL_FROM)) {
       tall.add(b.id);
       const foot = Math.min(2.5, Math.max(1, short / 4));
       for (const s of spotsOf) keepOut.push({ a: s.x, b: s.z - Z0, r: FOOT_HALF * foot + FOOT_CLEAR, foot });
@@ -153,6 +157,8 @@ export function planSupports(level: LevelDef): SupportPlan {
     }
   }
   keepOut.push(...pierKeepOut(piers));
+  // where the city's ground is walked (the final level) a pier comes down onto the street as it is: the squares stay clear, without the masonry feet
+  if (level.cityGround) for (const k of keepOut) k.foot = 0;
   return { tall, piers, keepOut };
 }
 
@@ -333,7 +339,7 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   const zs = cutLines(z0, z1, ov);
   const rt = PAVING_REPEAT;
   const up = (x: number, z: number): [number, number] => [x / rt + ou, z / rt + ov];
-  const topTone = flat ?? TOP_TONE;
+  const topTone = flat ?? (b.ground ? GROUND_TONE : TOP_TONE);
   for (let i = 0; i + 1 < xs.length; i++)
     for (let j = 0; j + 1 < zs.length; j++) {
       const [xa, xb, za, zb] = [xs[i], xs[i + 1], zs[j], zs[j + 1]];
@@ -359,7 +365,7 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   for (const f of ['+x', '-x', '+z', '-z'] as const) if (faces.has(f)) pavingFace(sets.paving, f, r, y0, y1, ou, ov, flat ?? SIDE_TOP_TONE);
   const kind = o.storeys ? hasStoreys(b, drawMin) : null;
   if (kind) storeys(sets, r, y0, y1, e, ou, ov, kind === 'stone');
-  if (flat === null && kind !== 'stone' && y1 - y0 >= COPING_H * 2) coping(sets.stone, r, y1, e, ou, ov);
+  if (flat === null && kind !== 'stone' && !b.ground && y1 - y0 >= COPING_H * 2) coping(sets.stone, r, y1, e, ou, ov);
 }
 
 /** The lip along a box's top edge (see COPING_H): four walls, the shadowed underside, and the top as a ring a hair under the box's. */
@@ -757,7 +763,7 @@ export class LevelView {
         statics.some((s) => x > s.min[0] && x < s.max[0] && z > s.min[2] && z < s.max[2] && y > s.min[1] && y <= s.max[1] + 0.05);
       const all = { edges: [] as THREE.Matrix4[], corners: [] as THREE.Matrix4[], edgeTurns: [] as number[], cornerTurns: [] as number[] };
       for (const b of statics) {
-        if (b.look !== 'paving') continue;
+        if (b.look !== 'paving' || b.ground) continue;
         const c = corniceMatrices(b, flush);
         all.edges.push(...c.edges);
         all.corners.push(...c.corners);

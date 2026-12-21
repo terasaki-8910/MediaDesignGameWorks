@@ -116,7 +116,7 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
     await page.close();
   }
 
-  // the open runtime: pinned views of a level (and the views the level itself lists for review, when it has them)
+  // the open runtime: the start, and the views the level itself lists for review (its overview pose looks from outside the folded city)
   for (const [part, stage] of [['area3', 'area3'], ['final', 'final']]) {
     if (!ONLY.has(part)) continue;
     const page = await fresh();
@@ -138,10 +138,6 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
       };
       await settle();
       await save(page, `${part}-start`);
-      const o = await page.evaluate(() => window.__open.overview());
-      await page.evaluate((v) => window.__open.view(v.pos, v.look), o);
-      await settle();
-      await save(page, `${part}-overview`);
       const views = await page.evaluate(() => (window.__open.reviewViews ? window.__open.reviewViews() : []));
       for (const v of views) {
         if (v.player) await page.evaluate((x) => { window.__open.view(null); window.__open.teleport(x.player); window.__open.setYaw(x.yaw ?? 0); window.__open.setPitch(x.pitch ?? 0.3); }, v);

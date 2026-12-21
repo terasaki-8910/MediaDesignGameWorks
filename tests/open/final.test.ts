@@ -8,7 +8,8 @@ import { runRoute, giveKeystones } from '../../src/open/bot.ts';
 import { checkLevel } from '../../src/open/check.ts';
 import { isOpenLevel, loadOpenLevel } from '../../src/open/levels/index.ts';
 import { FINAL_CITY } from '../../src/open/levels/final-city.ts';
-import { HOOK_CLEAR, PADS, STREET, TURNTABLE, W2, final } from '../../src/open/levels/final.ts';
+import { HOOK_CLEAR, PADS, PAVE_TOP, STREET, TURNTABLE, W2, authoredLevel, final } from '../../src/open/levels/final.ts';
+import { planSupports } from '../../src/open/render.ts';
 import { PLAYER_H, PLAYER_HALF, TETHER_EDGE } from '../../src/open/physics.ts';
 import { pathAt, planSwing } from '../../src/game/swing.ts';
 import type { V3 } from '../../src/open/types.ts';
@@ -41,6 +42,20 @@ test("the city's boxes stay clear of the authored boxes, and of each other", () 
   const authored = final.boxes.filter((b) => !b.id.startsWith('city_') && b.id !== 'st_ground');
   for (const c of city) for (const a of authored) assert.ok(!overlap(c, a), `${c.id} overlaps ${a.id}`);
   for (let i = 0; i < city.length; i++) for (let j = i + 1; j < city.length; j++) if (city[i].id.slice(0, -2) !== city[j].id.slice(0, -2)) assert.ok(!overlap(city[i], city[j]), `${city[i].id} overlaps ${city[j].id}`);
+});
+
+test("the street is paved wherever it is free, and the paving changes nothing of the city's plan", () => {
+  const pave = final.boxes.filter((b) => b.id.startsWith('st_pave'));
+  assert.ok(pave.every((b) => b.ground && b.look === 'paving' && b.max[1] === PAVE_TOP && PAVE_TOP > STREET), 'paving on the ground, a hair over it');
+  const area = pave.reduce((a, b) => a + (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]), 0);
+  const city = final.boxes.filter((b) => b.id.endsWith('_w') && b.id.startsWith('city_')).reduce((a, b) => a + (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]), 0);
+  assert.ok(area + city > 0.98 * 400 * 290 && area + city < 400 * 290 + 1, `the paving and the footprints cover the street (${area.toFixed(0)} + ${city.toFixed(0)} m2)`);
+  for (let i = 0; i < pave.length; i++) for (let j = i + 1; j < pave.length; j++) assert.ok(!overlap(pave[i], pave[j]), `${pave[i].id} overlaps ${pave[j].id}`);
+  const withPaving = planSupports(final);
+  const without = planSupports(authoredLevel());
+  assert.deepEqual(withPaving.keepOut, without.keepOut, 'no keep-out of the paving: the city stands as baked');
+  assert.equal(withPaving.piers.length, without.piers.length, 'and no piers under it');
+  assert.ok(pave.length < 200, `${pave.length} rectangles`);
 });
 
 test('no hook is near a seal of the square, and the spire wants all three seals', () => {
@@ -112,7 +127,7 @@ for (const [name, steps, seal] of [
 
 test('bot: STEP 3 walks the street itself', () => {
   const r = runRoute(final, cityRoute(), { maxSeconds: 200 });
-  assert.equal(r.minY, STREET);
+  assert.ok(Math.abs(r.minY - PAVE_TOP) < 1e-6, `on the paving (${r.minY})`);
 });
 
 test('bot: with the three seals, up the spire from the square to the gate', () => {
@@ -131,7 +146,7 @@ test('bot: the whole game in one world, the three seals, the spire, the gate, no
   assert.equal(r.world.goalReached, true);
   assert.equal(count(r.events, 'goal'), 1);
   assert.equal(count(r.events, 'respawn'), 0, 'every way down was honest: dropping to the street, the lift');
-  assert.equal(r.minY, STREET, 'the street was walked');
+  assert.ok(Math.abs(r.minY - PAVE_TOP) < 1e-6, `the street was walked (${r.minY})`);
   assert.ok(r.maxY >= -10 - 1e-9, `the crown: ${r.maxY}`);
 });
 

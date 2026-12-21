@@ -24,9 +24,13 @@
 import type { AnchorDef, BoxDef, GroupDef, HandleDef, LevelDef, ObjectiveDef, TetherDef, V3 } from '../types.ts';
 import { block, deck, L, q, stairZ, v } from './area3-kit.ts';
 import { FINAL_CITY } from './final-city.ts';
+import { PIER_SHAFT_HALF, planSupports } from '../render.ts';
+import type { CityBuilding } from '../city.ts';
 
 /** The street: the city's ground. */
 export const STREET = -96;
+/** The top of the street's paving (streetPaving): a hair over the city's ground, which it covers. */
+export const PAVE_TOP = STREET + 0.03;
 /** Where tall masses of this level end at the bottom (under the street). */
 const UNDER = STREET - 2;
 /** The hub's deck, the spawn's, and the seals' heights. */
@@ -103,7 +107,7 @@ function street(): Part {
   // its guide posts, at the corners outside the platform
   for (const [i, x, z] of [[0, L0.x0 - 0.6, L0.z0 - 0.6], [1, L0.x1 + 0.1, L0.z0 - 0.6], [2, L0.x0 - 0.6, L0.z1 + 0.1], [3, L0.x1 + 0.1, L0.z1 + 0.1]] as const)
     boxes.push(block(`st_post${i}`, x, x + 0.5, STREET, HUB + 3, z, z + 0.5, { look: 'dark' }));
-  objectives.push({ id: 'c_street', kind: 'crane', at: v(14, STREET, -64), label: L('折り鶴(広場の下の通り)', 'Crane (the street under the square)') });
+  objectives.push({ id: 'c_street', kind: 'crane', at: v(14, PAVE_TOP, -64), label: L('折り鶴(広場の下の通り)', 'Crane (the street under the square)') });
   return part({ boxes, groups, objectives });
 }
 
@@ -233,7 +237,8 @@ function spire(): Part {
     boxes.push(block(l.id, l.x0, l.x1, l.top - 1.2, l.top, l.z0, l.z1, { look: 'stone', label: L('尖塔の張り出し', 'Spire ledge') }));
     anchors.push({ id: `a_${l.id}`, at: l.ring, face: l.face, range: 16, requires: 3 });
   }
-  boxes.push(deck('sp_crown', CROWN.x0, CROWN.x1, CROWN.z0, CROWN.z1, CROWN_TOP, 1, { label: L('尖塔の冠', 'The crown') }));
+  // (stone, not paving: the core carries it, and a paving deck would get piers through the core)
+  boxes.push(deck('sp_crown', CROWN.x0, CROWN.x1, CROWN.z0, CROWN.z1, CROWN_TOP, 1, { look: 'stone', label: L('尖塔の冠', 'The crown') }));
   anchors.push({ id: 'a_crown', at: CROWN_RING, face: [1, 0, 0], range: 12, requires: 3 });
   return part({ boxes, anchors });
 }
@@ -269,6 +274,7 @@ function assemble(parts: Part[], cityBoxes: BoxDef[], hooks: AnchorDef[]): Level
     foldPreview: true,
     keystoneName: L('印', 'seal'),
     cityGround: true,
+    tallFrom: STREET + 1,
   };
 }
 
@@ -278,10 +284,74 @@ function cityHooks(objectives: readonly ObjectiveDef[]): AnchorDef[] {
   return FINAL_CITY.hooks.filter((h) => seals.every((s) => Math.hypot(h.at[0] - s.at[0], h.at[2] - s.at[2]) > HOOK_CLEAR));
 }
 
+/** How deep the street's paving goes. */
+const PAVE_DEPTH = 0.5;
+
+/**
+ * The paving of the streets, wherever the street is free: not under a building of the city (its footprint), nor under an authored box that
+ * stands on the street. The city's ground is painted to be read from the walkways above (the paving's pattern, the cars, the gardens
+ * are drawn only for a view from above), and at a walker's eye it was one flat grey; this paving is the play area's own, as the decks.
+ * Exact rectangles: the free cells of the grid of every footprint's edges, merged into runs along x and then across z.
+ */
+export function streetPaving(buildings: readonly CityBuilding[], authored: readonly BoxDef[]): BoxDef[] {
+  type R = { x0: number; x1: number; z0: number; z1: number };
+  const solid: R[] = [
+    ...buildings.map((b) => ({ x0: b.min[0], x1: b.max[0], z0: b.min[2], z1: b.max[2] })),
+    ...authored.filter((b) => b.look !== 'none' && b.min[1] <= STREET + 0.5).map((b) => ({ x0: b.min[0], x1: b.max[0], z0: b.min[2], z1: b.max[2] })),
+  ];
+  const [X0, X1] = STREET_X;
+  const [Z0s, Z1s] = STREET_Z;
+  const cut = (lo: number, hi: number, list: number[]) => [...new Set([lo, hi, ...list.filter((x) => x > lo && x < hi)])].sort((a, b) => a - b);
+  const xs = cut(X0, X1, solid.flatMap((r) => [r.x0, r.x1]));
+  const zs = cut(Z0s, Z1s, solid.flatMap((r) => [r.z0, r.z1]));
+  const free = (x: number, z: number) => !solid.some((r) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1);
+  // runs along x in each band of z
+  let open: R[] = [];
+  const done: R[] = [];
+  for (let j = 0; j + 1 < zs.length; j++) {
+    const zc = (zs[j] + zs[j + 1]) / 2;
+    const runs: R[] = [];
+    for (let i = 0; i + 1 < xs.length; i++) {
+      if (!free((xs[i] + xs[i + 1]) / 2, zc)) continue;
+      const last = runs[runs.length - 1];
+      if (last && last.x1 === xs[i]) last.x1 = xs[i + 1];
+      else runs.push({ x0: xs[i], x1: xs[i + 1], z0: zs[j], z1: zs[j + 1] });
+    }
+    // a run that continues one of the band before (same span along x) grows it across z
+    const next: R[] = [];
+    for (const r of runs) {
+      const k = open.findIndex((o) => o.x0 === r.x0 && o.x1 === r.x1 && o.z1 === r.z0);
+      if (k >= 0) {
+        open[k].z1 = r.z1;
+        next.push(open[k]);
+        open.splice(k, 1);
+      } else next.push(r);
+    }
+    done.push(...open);
+    open = next;
+  }
+  done.push(...open);
+  done.sort((a, b) => a.z0 - b.z0 || a.x0 - b.x0);
+  return done.map((r, k) => ({ ...block(`st_pave${String(k).padStart(3, '0')}`, r.x0, r.x1, PAVE_TOP - PAVE_DEPTH, PAVE_TOP, r.z0, r.z1, { look: 'paving' }), ground: true }));
+}
+
+/**
+ * The piers that carry the square's decks come down onto the street (render.ts draws them; the city keeps their squares clear): their shafts
+ * are walls for a walker down there. Invisible boxes from the paving up to the deck, the shaft's own size.
+ */
+export function pierColliders(level: LevelDef): BoxDef[] {
+  return planSupports(level).piers.map((p, k) => {
+    const h = PIER_SHAFT_HALF[p.piece] * p.scale;
+    return { id: `st_pier${String(k).padStart(2, '0')}`, min: v(p.x - h, PAVE_TOP, p.z - h), max: v(p.x + h, p.y - 2, p.z + h), look: 'none' };
+  });
+}
+
 function build(): LevelDef {
   const parts = authoredParts();
   const objectives = parts.flatMap((p) => p.objectives);
-  return assemble(parts, FINAL_CITY.buildings.flatMap((b) => b.boxes), cityHooks(objectives));
+  const authored = parts.flatMap((p) => p.boxes);
+  const piers = pierColliders(authoredLevel());
+  return assemble(parts, [...piers, ...streetPaving(FINAL_CITY.buildings, [...authored, ...piers.map((b) => ({ ...b, look: 'stone' as const }))]), ...FINAL_CITY.buildings.flatMap((b) => b.boxes)], cityHooks(objectives));
 }
 
 export const final: LevelDef = build();

@@ -89,7 +89,8 @@ const sunLean = (cos: number) => Math.pow(Math.max(cos, 0), 5) * 0.85;
  * Replace three's fog chunks: FogExp2 gains an exponential height term (clear on the walkways, dense below them) and a
  * colour that warms towards the sun. Every material with `fog` gets it. Call before the first material compiles.
  */
-export function installHaze() {
+/** The play area's haze. `level` (default LOOK.hazeLevel) is the height it is measured from: the final level walks the city's streets, 108 m lower. */
+export function installHaze(level: number = LOOK.hazeLevel) {
   const sunH = new THREE.Vector3(LOOK.sunDir.x, 0, LOOK.sunDir.z).normalize();
   THREE.ShaderChunk.fog_pars_vertex = /* glsl */ `
 #ifdef USE_FOG
@@ -119,8 +120,8 @@ export function installHaze() {
 		vec3 hazeRay = vFogWorld - cameraPosition;
 		float hazeLen = max( length( hazeRay ), 1e-4 );
 		vec3 hazeDir = hazeRay / hazeLen;
-		float hazeY0 = ( cameraPosition.y - ${LOOK.hazeLevel.toFixed(2)} ) / ${LOOK.hazeHeight.toFixed(2)};
-		float hazeY1 = ( vFogWorld.y - ${LOOK.hazeLevel.toFixed(2)} ) / ${LOOK.hazeHeight.toFixed(2)};
+		float hazeY0 = ( cameraPosition.y - ${level.toFixed(2)} ) / ${LOOK.hazeHeight.toFixed(2)};
+		float hazeY1 = ( vFogWorld.y - ${level.toFixed(2)} ) / ${LOOK.hazeHeight.toFixed(2)};
 		float hazeE0 = exp( - clamp( hazeY0, -10.0, 30.0 ) );
 		float hazeE1 = exp( - clamp( hazeY1, -10.0, 30.0 ) );
 		float hazeDy = hazeY1 - hazeY0;
@@ -128,7 +129,7 @@ export function installHaze() {
 		float hazeDens = fogDensity * mix( 1.0, ${LOOK.hazeUpFactor.toFixed(3)}, smoothstep( 0.02, 0.10, hazeDir.y ) );
 		float hazeTau = ${LOOK.hazeFloor.toFixed(5)} * hazeLen * hazeMean + hazeDens * hazeDens * hazeLen * hazeLen;
 		float fogFactor = 1.0 - exp( - hazeTau );
-		fogFactor = max( fogFactor, 0.94 * smoothstep( ${(-LOOK.hazeSink[0]).toFixed(1)}, ${(-LOOK.hazeSink[1]).toFixed(1)}, vFogWorld.y - ${LOOK.hazeLevel.toFixed(2)} ) );
+		fogFactor = max( fogFactor, 0.94 * smoothstep( ${(-LOOK.hazeSink[0]).toFixed(1)}, ${(-LOOK.hazeSink[1]).toFixed(1)}, vFogWorld.y - ${level.toFixed(2)} ) );
 		float hazeSun = pow( max( dot( hazeDir, ${glsl(sunH)} ), 0.0 ), 5.0 ) * 0.85;
 		vec3 hazeCol = mix( fogColor, ${glsl(LOOK.hazeSunColor)}, hazeSun );
 		hazeCol = mix( hazeCol, ${glsl(LOOK.hazeDeepColor)}, smoothstep( 0.03, 0.5, - hazeDir.y ) );

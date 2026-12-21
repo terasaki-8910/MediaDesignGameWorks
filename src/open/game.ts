@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { Sound } from '../game/audio.ts';
 import { createBackground, setupEnvironment } from '../game/backdrop.ts';
+import { GROUND_Y } from '../game/foldcity/sheet.ts';
 import { fmtTime } from '../game/bestTimes.ts';
 import { CameraRig, type CameraSettings } from '../game/camera.ts';
 import { Engine } from '../game/engine.ts';
@@ -11,7 +12,7 @@ import type { Background } from '../game/foldcity/foldcity.ts';
 import { Hud, escapeHtml, type KeyHelp, type Settings } from '../game/hud.ts';
 import { Input } from '../game/input.ts';
 import { Kit } from '../game/kit.ts';
-import { giltTakesSky, type Sun } from '../game/look.ts';
+import { LOOK, giltTakesSky, type Sun } from '../game/look.ts';
 import { createMaterials, type Materials } from '../game/materials.ts';
 import { cloakAvatar, type Avatar } from '../game/player.ts';
 import { areaOf, areaUrl, markCleared, nextArea } from '../game/progress.ts';
@@ -182,7 +183,8 @@ export class OpenGame {
     const quality = this.engine.quality;
     this.autoChoice = this.settings.quality === 'auto' ? quality : this.engine.guess;
     this.M = createMaterials(theme.accent);
-    const env = setupEnvironment(this.engine.scene, this.engine.renderer, quality);
+    // (the final level walks the city's streets: the play area's haze is measured from them, so the player there is not in the haze of the depths)
+    const env = setupEnvironment(this.engine.scene, this.engine.renderer, quality, { hazeLevel: level.cityGround ? GROUND_Y + LOOK.hazeLevel : undefined });
     this.sun = env.sun;
     this.sky = env.sky.catch((e) => console.warn('sky not loaded, keeping the haze colour:', e));
     this.engine.beforeRender = () => this.sun.follow(this.engine.camera, this.player.feet[1], this.rig.shadowView());

@@ -29,6 +29,11 @@ export interface BoxDef {
   group?: string;
   look?: Look;
   label?: L10n;
+  /**
+   * The box lies on the background city's own ground (the final level's paved streets): it needs no piers and keeps nothing of the city
+   * out, its top is a little darker than a deck's (GROUND_TONE) and it has no coping.
+   */
+  ground?: boolean;
 }
 
 /**
@@ -133,6 +138,11 @@ export interface LevelDef {
   keystoneName?: L10n;
   /** The ground of the background city can be walked on (the final level): no void under the level, no fall back. */
   cityGround?: boolean;
+  /**
+   * A box whose bottom is at or under this height is a tower, drawn to the city's ground (render.ts, TALL_FROM: -20 m, for the levels over
+   * the haze). The final level stands 60 m lower: only what reaches its street is a tower, and its decks stand on piers.
+   */
+  tallFrom?: number;
 }
 
 // --- events (what `stepPlayer` and `OpenWorld.step` report) ---------------------------------------------------------
