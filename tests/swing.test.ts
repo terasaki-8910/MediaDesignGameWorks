@@ -1,8 +1,9 @@
-// The arc of a swing on a thread, how long it takes, and when Space may chain it into the next one (src/game/swing.ts).
+// A swing on a thread (src/game/swing.ts): a pendulum under gravity, a free flight and a skid that always end exactly on the
+// middle of the far cell, and the chain that hands one swing over to the next at its touchdown.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Vec3 } from '../src/core/math.ts';
-import { Flight, SWING, arcDip, arcPoint, chainEase, chainOpen, easeAt, easeSlope, startEase, swingSeconds } from '../src/game/swing.ts';
+import { Flight, SWING, chainOpen, pathAt, planSwing, type SwingPath } from '../src/game/swing.ts';
 
 const near = (a: number, b: number, eps: number, what: string) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} is not within ${eps} of ${b}`);
 
@@ -11,149 +12,153 @@ const A: Vec3 = [2, 12, 26];
 const LEVEL: Vec3 = [18, 12, 26];
 const UP: Vec3 = [18, 20, 26];
 const DOWN: Vec3 = [18, 8, 26];
+const ENDS: readonly Vec3[] = [LEVEL, UP, DOWN, [10, 12, 26], [10, 20, 26], [34, 12, 26], [18, 16, 26], [2, 12, 42]];
 
-test('a swing takes 0.45 s and 0.06 s for each cell between its ends; reduceMotion makes it shorter', () => {
-  near(swingSeconds(2), 0.57, 1e-9, '2 cells');
-  near(swingSeconds(4), 0.69, 1e-9, '4 cells');
-  near(swingSeconds(8), 0.93, 1e-9, '8 cells');
-  for (const cells of [2, 4, 8]) assert.ok(swingSeconds(cells, true) < swingSeconds(cells), `${cells} cells: shorter with reduceMotion`);
+const lowest = (p: SwingPath) => Math.min(...p.samples.map((s) => s.y));
+
+test('a swing starts on the feet and ends exactly on the middle of the far cell, whatever the heights, the speed and reduceMotion', () => {
+  for (const b of ENDS)
+    for (const opts of [{}, { reduce: true }, { speed: 12 }, { speed: 12, reduce: true }, { leave: 3 }, { leave: 0.3, speed: 20 }]) {
+      const f = new Flight(A, b, opts);
+      assert.deepEqual(f.point(), [...A], `the start (${JSON.stringify(b)} ${JSON.stringify(opts)})`);
+      f.advance(f.seconds + 1);
+      assert.equal(f.done, true);
+      assert.deepEqual(f.point(), [...b], `the end (${JSON.stringify(b)} ${JSON.stringify(opts)})`);
+      const last = f.path.samples[f.path.samples.length - 1];
+      assert.equal(last.v, 0, 'at rest');
+    }
 });
 
-test('the arc starts on the feet and ends exactly on the middle of the far cell, whatever the heights', () => {
+test('it is a pendulum: it falls below the floor over the gap, fastest at its low point, and the energy of the swing is kept', () => {
+  for (const b of [LEVEL, DOWN, UP, [10, 12, 26] as Vec3, [34, 12, 26] as Vec3]) {
+    const p = planSwing(A, b);
+    assert.equal(p.pendulum, true, `a pendulum fits ${JSON.stringify(b)}`);
+    const cells = p.run / 4;
+    assert.ok(lowest(p) < A[1] - (cells >= 4 ? 1.5 : 0.4), `it dips under the floor it leaves (${lowest(p).toFixed(2)}, ${JSON.stringify(b)})`);
+    const swing = p.samples.filter((s) => s.phase === 'swing');
+    assert.ok(swing.length > 20, 'the pendulum takes a while');
+    const e = swing.map((s) => s.v * s.v + 2 * SWING.gravity * s.y);
+    for (const x of e) near(x, e[0], e[0] * 1e-3, 'v^2 + 2 g y along the pendulum');
+    const low = swing.reduce((m, s) => (s.y < m.y ? s : m));
+    const fast = swing.reduce((m, s) => (s.v > m.v ? s : m));
+    near(fast.y, low.y, 0.05, 'the fastest point is the lowest');
+    assert.ok(fast.v > swing[0].v * 1.08, `it speeds up on the way down (${swing[0].v.toFixed(1)} -> ${fast.v.toFixed(1)} m/s)`);
+    const after = swing.slice(swing.indexOf(low));
+    for (let i = 1; i < after.length; i++) assert.ok(after[i].v <= after[i - 1].v + 1e-9, 'and slows on the way up out of it');
+  }
+});
+
+test('the thread lets go over the gap and the body flies free, a parabola under the same gravity, onto the far cell past its edge', () => {
   for (const b of [LEVEL, UP, DOWN]) {
-    for (const opts of [{}, { reduce: true }, { ease: startEase(1.2) }, { ease: startEase(1.2), reduce: true }]) {
-      assert.deepEqual(arcPoint(A, b, 0, opts), [...A], 'k = 0');
-      assert.deepEqual(arcPoint(A, b, 1, opts), [...b], `k = 1 (x ${b[0]}, y ${b[1]}, ${JSON.stringify(opts)})`);
+    const p = planSwing(A, b);
+    const fly = p.samples.filter((s) => s.phase === 'fly');
+    assert.ok(fly.length > 10, 'a flight');
+    assert.ok(p.releaseAt < p.touchAt && p.touchAt < p.seconds, 'released, touched down, then stopped');
+    // the height over the flight's time: constant second difference, -g
+    for (let i = 2; i < fly.length - 1; i++) {
+      const dt = fly[i].t - fly[i - 1].t;
+      const acc = (fly[i].y - 2 * fly[i - 1].y + fly[i - 2].y) / (dt * dt);
+      near(acc, -SWING.gravity, 0.5, `gravity in the flight at ${i}`);
     }
-    // a swing chained on in its window still ends exactly on the cell
-    for (const at of [0.6, 0.8, 0.99]) assert.deepEqual(arcPoint(A, b, 1, { ease: chainEase(startEase(), at) }), [...b], `chained at ${at}`);
+    for (let i = 1; i < fly.length; i++) near(fly[i].vs, fly[0].vs, 1e-9, 'no pull along the ground in the air');
+    const touch = fly[fly.length - 1];
+    const run = p.run;
+    assert.ok(touch.s > run - SWING.cellHalf && touch.s < run, `it touches down inside the far cell (${touch.s.toFixed(2)} of ${run})`);
+    near(touch.y, b[1], 1e-9, 'on its floor');
   }
 });
 
-test('a level swing dips below its chord by about a third of the chord, in the middle', () => {
-  const dip = arcDip(A, LEVEL);
-  near(dip, 16 / 3, 0.1, 'the dip over a 16 m chord');
-  const mid = arcPoint(A, LEVEL, 0.5);
-  near(mid[1], 12 - 16 / 3, 0.05, 'the middle of the arc');
-  near(mid[0], 10, 0.05, 'in the middle of the way across');
-  // a falling swing also dips (its chord is the straight line down)
-  const chord = Math.hypot(16, 4);
-  near(arcDip(A, DOWN), chord / 3, 0.15, 'the dip of a falling swing');
+test('it never goes below the floor inside the cell it leaves or the cell it lands on', () => {
+  for (const b of ENDS)
+    for (const opts of [{}, { reduce: true }, { speed: 15 }]) {
+      const p = planSwing(A, b, opts);
+      const edge0 = SWING.cellHalf;
+      const edge1 = p.run - SWING.cellHalf;
+      for (const s of p.samples) {
+        if (s.s <= edge0 - 1e-6) assert.ok(s.y >= A[1] - 1e-6, `in the first cell at ${s.s.toFixed(2)}: y ${s.y.toFixed(3)}`);
+        if (s.s >= edge1 + 1e-6) assert.ok(s.y >= b[1] - 1e-6, `in the last cell at ${s.s.toFixed(2)}: y ${s.y.toFixed(3)} (${JSON.stringify(b)})`);
+      }
+    }
 });
 
-test('a swing that goes up is a rising arc: it never sinks below the floor it started from, and lifts over its chord', () => {
-  let low = Infinity;
-  for (let i = 0; i <= 400; i++) low = Math.min(low, arcPoint(A, UP, i / 400)[1]);
-  assert.equal(low, A[1], 'no dip: the lowest point is the start');
-  const mid = arcPoint(A, UP, 0.5);
-  assert.ok(mid[1] > 16, `the middle is above the chord's middle (${mid[1]})`);
-  let top = 0;
-  for (let i = 0; i <= 200; i++) top = Math.max(top, arcPoint(A, UP, i / 200)[1]);
-  assert.ok(top < 20 + 0.2 * Math.hypot(16, 8), 'and not by much');
-});
-
-test('the arc stays level inside the two landing cells, so it never goes down through the floor it starts on or lands on', () => {
-  for (const b of [LEVEL, UP, DOWN]) {
-    const run = Math.hypot(b[0] - A[0], b[2] - A[2]);
-    for (let i = 0; i <= 400; i++) {
-      const p = arcPoint(A, b, i / 400);
-      const along = Math.hypot(p[0] - A[0], p[2] - A[2]);
-      if (along <= SWING.cellHalf + 1e-9) assert.ok(p[1] >= A[1] - 1e-9, `inside the first cell, y ${p[1]} at ${along.toFixed(2)} m`);
-      if (run - along <= SWING.cellHalf + 1e-9) assert.ok(p[1] >= b[1] - 1e-9, `inside the last cell, y ${p[1]} at ${along.toFixed(2)} m`);
+test('the path is continuous in time: no jump in where the body is from one sample to the next', () => {
+  for (const b of ENDS) {
+    const p = planSwing(A, b);
+    for (let i = 1; i < p.samples.length; i++) {
+      const a = p.samples[i - 1];
+      const c = p.samples[i];
+      assert.ok(c.t >= a.t, 'time runs on');
+      const d = Math.hypot(c.s - a.s, c.y - a.y);
+      assert.ok(d <= Math.max(a.v, c.v, 1) * (c.t - a.t) * 1.6 + 0.02, `a step of ${d.toFixed(3)} m in ${(c.t - a.t).toFixed(4)} s at ${i} (${JSON.stringify(b)})`);
     }
   }
 });
 
-test('the arc has no kink at the rings: the height changes smoothly where it leaves and enters the floor', () => {
-  for (const b of [LEVEL, UP, DOWN]) {
-    let last = arcPoint(A, b, 0);
-    let worst = 0;
-    let lastSlope: number | null = null;
-    const n = 4000;
-    for (let i = 1; i <= n; i++) {
-      const p = arcPoint(A, b, i / n);
-      const slope = (p[1] - last[1]) / Math.max(1e-9, p[0] - last[0]);
-      if (lastSlope !== null && Number.isFinite(slope) && Number.isFinite(lastSlope)) worst = Math.max(worst, Math.abs(slope - lastSlope));
-      lastSlope = slope;
-      last = p;
-    }
-    assert.ok(worst < 0.2, `no jump in the slope along the way (${worst.toFixed(3)})`);
+test('a swing takes longer the further it goes, and reduceMotion makes it flatter and no slower', () => {
+  const t = (b: Vec3, reduce = false) => planSwing(A, b, { reduce }).seconds;
+  const t2 = t([10, 12, 26]);
+  const t4 = t(LEVEL);
+  const t8 = t([34, 12, 26]);
+  assert.ok(t2 < t4 && t4 < t8, `${t2.toFixed(2)} < ${t4.toFixed(2)} < ${t8.toFixed(2)}`);
+  assert.ok(t4 > 1 && t4 < 2, `four cells take a second or two (${t4.toFixed(2)} s): weight, not a snap`);
+  for (const b of [LEVEL, DOWN, UP, [10, 12, 26] as Vec3]) {
+    assert.ok(t(b, true) < t(b) * 1.1, `no slower with reduceMotion (${JSON.stringify(b)}: ${t(b, true).toFixed(2)} against ${t(b).toFixed(2)})`);
+    assert.ok(lowest(planSwing(A, b, { reduce: true })) >= lowest(planSwing(A, b)) - 1e-9, 'and no deeper');
   }
+  assert.ok(lowest(planSwing(A, LEVEL, { reduce: true })) > lowest(planSwing(A, LEVEL)) + 1, 'a level swing is much flatter');
 });
 
-test('reduceMotion flattens the arc', () => {
-  assert.ok(arcDip(A, LEVEL, { reduce: true }) < arcDip(A, LEVEL) / 2.5, 'a much shallower dip');
-  near(arcDip(A, LEVEL, { reduce: true }), 16 / 12, 0.05, 'a twelfth of the chord');
-});
-
-test('a swing that joins the next one keeps its speed at the join, and one that lands comes to rest', () => {
-  const speed = (opts: Parameters<typeof arcPoint>[3], k: number) => {
-    const e = 1e-5;
-    const a = arcPoint(A, LEVEL, k - e / 2, opts);
-    const b = arcPoint(A, LEVEL, k + e / 2, opts);
-    return Math.hypot(b[0] - a[0], b[2] - a[2]) / e / 16; // the share of the way covered per unit of k
-  };
-  near(speed({}, 0.0005), 0, 0.01, 'at rest at the start');
-  near(speed({}, 0.9995), 0, 0.01, 'at rest at the landing');
-  near(speed({ ease: startEase(SWING.joinSpeed) }, 0.0005), SWING.joinSpeed, 0.02, 'at speed after a chain');
-  near(speed({ ease: chainEase(startEase(), 0.65) }, 0.9995), SWING.joinSpeed, 0.05, 'at speed into a chain');
-});
-
-test('chaining part-way through a swing changes neither where the player is nor how fast they go, and never runs them past the landing', () => {
-  const base = startEase();
-  for (const at of [0.6, 0.7, 0.85, 0.97, 0.999]) {
-    const e = chainEase(base, at);
-    near(easeAt(e, at), easeAt(base, at), 1e-9, `where they are at ${at}`);
-    near(easeSlope(e, at), easeSlope(base, at), 1e-6, `how fast at ${at}`);
-    assert.equal(easeAt(e, 1), 1, 'arrives exactly');
-    let last = easeAt(e, at);
-    for (let i = 0; i <= 500; i++) {
-      const u = easeAt(e, at + ((1 - at) * i) / 500);
-      assert.ok(u >= last - 1e-12 && u <= 1 + 1e-12, `${at}: monotone and never past the landing (${u})`);
-      last = u;
-    }
-  }
-  // and the earlier it is chained, the more of the join speed it arrives with
-  assert.ok(easeSlope(chainEase(base, 0.62), 1) > easeSlope(chainEase(base, 0.97), 1));
-});
-
-test('a swing in flight: it follows the arc in time, lands on the far cell, and hands its speed to the next swing when chained', () => {
-  const f = new Flight(A, LEVEL, swingSeconds(4), {});
-  assert.equal(f.open, false);
-  f.advance(swingSeconds(4) * 0.5);
+test('Space chains only in the window; a chained swing hands over at its touchdown, and the next one leaves at that speed', () => {
+  assert.equal(chainOpen(0.59), false);
+  assert.equal(chainOpen(0.6), true);
+  const f = new Flight(A, LEVEL);
+  f.advance(f.seconds * 0.5);
   assert.equal(f.chain(), false, 'Space before the window does nothing');
-  f.advance(swingSeconds(4) * 0.2);
+  f.advance(f.seconds * 0.15);
   assert.equal(f.open, true);
   const where = f.point();
   assert.equal(f.chain(), true, 'Space in the window chains it');
   assert.deepEqual(f.point(), where, 'without moving the player');
   assert.equal(f.chain(), false, 'once');
-  assert.ok(f.carry > 0, 'it arrives at speed');
   f.advance(10);
   assert.equal(f.done, true);
-  assert.deepEqual(f.point(), [...LEVEL], 'on the middle of the far cell');
-  // the next swing leaves at that speed
-  const next = new Flight(LEVEL, [34, 12, 26], swingSeconds(4), { speed: f.carry });
-  near(easeSlope(next.ease, 0) * 16 / swingSeconds(4), f.carry, 0.01, 'the speed carried over, in metres per second');
-  // a swing that was not chained comes to rest
-  const plain = new Flight(A, LEVEL, swingSeconds(4), {});
+  near(f.t, f.path.touchAt, 1e-9, 'it hands over at the touchdown, not at the stop');
+  assert.ok(f.carry > 4, `it goes on at speed (${f.carry.toFixed(1)} m/s)`);
+  const at = f.point();
+  near(at[1], LEVEL[1], 1e-9, 'on the far floor');
+  const next = new Flight(at, [34, 12, 26], { speed: f.carry, leave: SWING.cellHalf + (LEVEL[0] - at[0]) });
+  assert.ok(next.path.push >= f.carry - 1e-9, 'the next swing leaves at least as fast as the last one arrived');
+  next.advance(100);
+  assert.deepEqual(next.point(), [34, 12, 26], 'and still ends on its cell');
+  // chained late in the skid, it hands over at once
+  const late = new Flight(A, LEVEL);
+  late.advance(late.path.touchAt + 0.05);
+  assert.equal(late.chain(), true);
+  assert.equal(late.done, true);
+  // a swing that was not chained comes to rest on the middle
+  const plain = new Flight(A, LEVEL);
+  plain.advance(plain.path.touchAt + 1e-3);
+  assert.equal(plain.done, false, 'still skidding after the touchdown');
   plain.advance(10);
-  assert.equal(plain.carry, 0);
+  assert.deepEqual(plain.point(), [...LEVEL]);
 });
 
-test('a swing that starts partway across its cell leaves the floor at the cell\'s edge', () => {
-  // the player stands 1 m from the middle towards the far cell: 1 m to the edge, not 2
-  const from: Vec3 = [3, 12, 26];
-  const early = arcPoint(from, LEVEL, 0.3, { leave: 1 });
-  const normal = arcPoint(from, LEVEL, 0.3);
-  assert.ok(early[1] < normal[1], 'it has begun to dip sooner');
-  assert.deepEqual(arcPoint(from, LEVEL, 0, { leave: 1 }), [...from]);
-  assert.deepEqual(arcPoint(from, LEVEL, 1, { leave: 1 }), [...LEVEL]);
-});
-
-test('Space continues a swing only in its last 40 %', () => {
-  assert.equal(chainOpen(0), false);
-  assert.equal(chainOpen(0.59), false);
-  assert.equal(chainOpen(0.6), true);
-  assert.equal(chainOpen(0.99), true);
+test('any swing the rules allow (2 to 8 cells, up to 2 levels up or down, from anywhere in the cell, at any speed) lands exactly, with finite numbers', () => {
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  for (let i = 0; i < 300; i++) {
+    const cells = 2 + Math.floor(rand() * 7);
+    const rise = (Math.floor(rand() * 5) - 2) * 4;
+    const dir = rand() < 0.5 ? [1, 0] : [0, 1];
+    const b: Vec3 = [A[0] + dir[0] * cells * 4, A[1] + rise, A[2] + dir[1] * cells * 4];
+    const leave = 0.1 + rand() * 3.9;
+    const speed = rand() < 0.5 ? 0 : rand() * 30;
+    const reduce = rand() < 0.2;
+    const p = planSwing(A, b, { leave, speed, reduce });
+    for (const s of p.samples) assert.ok(Number.isFinite(s.s) && Number.isFinite(s.y) && Number.isFinite(s.v), 'finite');
+    const end = pathAt(p, p.seconds + 1);
+    near(end.s, p.run, 1e-9, `${cells} cells, rise ${rise}: along`);
+    near(end.y, b[1], 1e-9, 'up');
+    assert.ok(p.seconds < 4, `not too long (${p.seconds.toFixed(2)} s for ${cells} cells, rise ${rise})`);
+  }
 });

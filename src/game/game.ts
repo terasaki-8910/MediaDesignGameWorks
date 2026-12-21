@@ -27,14 +27,14 @@ import { Kit } from './kit.ts';
 import { giltTakesSky, type Sun } from './look.ts';
 import { createMaterials } from './materials.ts';
 import {
-  cellsApart, chainSteps, handleKeyDir, handlesInReach, landingPoint, linkSteps, pickLinkStep, railsWhileMoving, targetHandle, walkWhileMoving, type LinkStep,
+  chainSteps, handleKeyDir, handlesInReach, landingPoint, linkSteps, pickLinkStep, railsWhileMoving, targetHandle, walkWhileMoving, type LinkStep,
 } from './movement.ts';
 import { Player, cloakAvatar, type Avatar } from './player.ts';
 import { areaOf, areaUrl, continueArea, loadProgress, markCleared, nextArea } from './progress.ts';
 import { FrameProbe, PLANS, isQualitySetting, stepDownFor, type Quality } from './quality.ts';
 import { DEFAULT_STAGE_ID, sectionTunables } from './stageSelect.ts';
 import { Stepper } from './stepper.ts';
-import { Flight, SWING, swingSeconds } from './swing.ts';
+import { Flight, SWING } from './swing.ts';
 import { Telemetry, clientInfo, defaultConsent } from './telemetry.ts';
 import { loadVrmAvatar } from './vrmAvatar.ts';
 import { loadWandererAvatar, type WandererAvatar } from './wandererAvatar.ts';
@@ -158,6 +158,8 @@ interface SwingRun {
   /** The ring it hangs from (world), and the thread it chains into when Space has said so. */
   ring: Vec3;
   next: LinkStep | null;
+  /** True once it has touched down on the far cell (the dust and the sound of the landing are played then, not at the stop). */
+  touched: boolean;
 }
 
 /** A handle's turn under way: the player goes on walking (on `walk`) unless `ride` carries them. */
@@ -914,57 +916,70 @@ export class Game {
     if (thread) this.beginSwing(thread, 0, 0);
   }
 
-  /** Set out along `step` (from the player's feet, or from the middle of the cell when it goes on from the swing before, at `carry` m/s). */
+  /** Set out along `step` from where the player is (on their cell, or touching down from the swing before at `carry` m/s). */
   private beginSwing(step: LinkStep, chain: number, carry: number) {
     const wm = this.cs.walkMap(this.state);
     const reduce = this.settings.reduceMotion;
     const to = landingPoint(wm, step.to);
     const mid = landingPoint(wm, step.from);
-    const from: Vec3 = chain > 0 ? mid : [this.player.pos.x, this.player.pos.y, this.player.pos.z];
-    // the player may stand anywhere in their cell: the arc leaves the floor at the cell's edge, so it starts from where they are
+    const from: Vec3 = [this.player.pos.x, this.player.pos.y, this.player.pos.z];
+    // the player may stand anywhere in their cell (a chain hands over where the swing before touched down): the swing leaves the
+    // floor at the cell's edge, so the run to it starts from where they are
     const run = Math.hypot(to[0] - mid[0], to[2] - mid[2]) || 1;
     const along = ((from[0] - mid[0]) * (to[0] - mid[0]) + (from[2] - mid[2]) * (to[2] - mid[2])) / run;
-    const seconds = swingSeconds(cellsApart(step.from, step.to), reduce);
     this.player.cell = step.from;
-    this.swing = {
-      step, chain, next: null, ring: this.ringOf(step.toTether),
-      flight: new Flight(from, to, seconds, { reduce, leave: Math.max(0.1, SWING.cellHalf - along), speed: carry }),
-    };
+    const flight = new Flight(from, to, { reduce, leave: Math.max(0.1, SWING.cellHalf - along), speed: carry });
+    this.swing = { step, chain, next: null, ring: this.ringOf(step.toTether), flight, touched: false };
     this.telemetry.log({ type: 'swing', section: this.section.id, from: step.from, to: step.to, chain });
-    this.sound.swing(seconds, reduce);
+    this.sound.swing(flight.seconds, reduce);
     this.world.previewThread.hide();
     this.hud.chain(chain + 1);
     this.rig.swayWanted = 1;
     this.endEstablish(true);
   }
 
-  /** Every step of a swing: the player along the arc, the thread from the hand to the far ring; at the end, the landing (or the next swing). */
+  /**
+   * Every step of a swing: the player along its path; the thread from the hand to the far ring while it holds the weight (it lets
+   * go at the release, and the body flies free); the touchdown's dust; the camera widening with the speed; at the end, the stop on
+   * the middle of the far cell (or the next swing, from the touchdown).
+   */
   private updateSwing(dt: number) {
     const s = this.swing!;
     if (this.mode !== 'play') return; // (paused: the swing hangs where it is)
+    const reduce = this.settings.reduceMotion;
     s.flight.advance(dt);
     const p = s.flight.point();
     const yaw = Math.atan2(s.flight.a[0] - s.flight.b[0], s.flight.a[2] - s.flight.b[2]);
-    this.player.carry(dt, new THREE.Vector3(p[0], p[1], p[2]), yaw, true);
-    this.world.handThread.place([p[0], p[1] + SWING.hand, p[2]], s.ring);
+    const phase = s.flight.phase;
+    this.player.carry(dt, new THREE.Vector3(p[0], p[1], p[2]), yaw, phase !== 'land');
+    if (phase === 'leave' || phase === 'swing') this.world.handThread.place([p[0], p[1] + SWING.hand, p[2]], s.ring);
+    else this.world.handThread.hide();
+    this.rig.speedKick = Math.min(1, Math.max(0, (s.flight.speed - 7) / 15));
+    if (phase === 'land' && !s.touched && !s.next) {
+      s.touched = true;
+      this.world.landed(this.player.pos, reduce);
+      this.sound.land(reduce);
+    }
     if (s.flight.done) this.endSwing();
   }
 
-  /** The swing has reached the far cell exactly: land there, or (Space was pressed in the window) swing on without landing. */
+  /** The swing is over: on the middle of the far cell exactly (land), or at its touchdown, Space having asked (the next swing). */
   private endSwing() {
     const s = this.swing!;
-    const reduce = this.settings.reduceMotion;
     if (s.next) {
       this.player.cell = s.step.to;
-      this.beginSwing(s.next, s.chain + 1, s.flight.carry); // (at the speed this one arrives at)
+      this.beginSwing(s.next, s.chain + 1, s.flight.carry); // (from the touchdown, at the speed it has there)
       return;
     }
     this.swing = null;
     this.player.land(s.step.to, this.cs.walkMap(this.state), this.player.yaw);
     this.world.handThread.hide();
     this.rig.swayWanted = 0;
-    this.world.landed(this.player.pos, reduce);
-    this.sound.land(reduce);
+    this.rig.speedKick = 0;
+    if (!s.touched) {
+      this.world.landed(this.player.pos, this.settings.reduceMotion);
+      this.sound.land(this.settings.reduceMotion);
+    }
     this.hud.chain(s.chain + 1, CHAIN_HOLD_MS);
   }
 
@@ -1085,6 +1100,7 @@ export class Game {
   /** Drop whatever is under way (a reset, a teleport of the debug hooks): no swing, no turn, no thread, no line of the HUD. */
   private abortMotion() {
     this.swing = null;
+    this.rig.speedKick = 0;
     this.live = null;
     this.note = null;
     this.exitPassed = false;
@@ -1973,7 +1989,7 @@ export class Game {
       /** What the swing, the turn and the ride are doing now (null when idle), and what the prompts say. */
       live: () => ({
         swing: this.swing
-          ? { from: this.swing.step.from, to: this.swing.step.to, chain: this.swing.chain, k: this.swing.flight.k, open: this.swing.flight.open, chained: this.swing.flight.chained, seconds: this.swing.flight.seconds }
+          ? { from: this.swing.step.from, to: this.swing.step.to, chain: this.swing.chain, k: this.swing.flight.k, open: this.swing.flight.open, chained: this.swing.flight.chained, seconds: this.swing.flight.seconds, phase: this.swing.flight.phase, speed: this.swing.flight.speed }
           : null,
         turn: this.live ? { handle: this.live.action.handle, dir: this.live.action.dir, group: this.live.group, ride: this.live.ride ? { to: this.live.ride.to } : null, progress: this.world.animProgress } : null,
         target: this.world.targetedHandleId,
@@ -2031,6 +2047,8 @@ export class Game {
         this.mode = 'play';
         this.rig.setDiorama(null);
       },
+      /** The keys of the cells that can be walked on in the section now (for the review pictures: tools/review/capture.cjs). */
+      walkCells: () => [...this.walkMapNow().tiles.keys()],
       /** The walk from where the player stands to the nearest of `targets`, as the cells to pass through (a thread's swing is one hop: not a neighbour). */
       route: (targets: string[]) => walkPath(this.walkMapNow(), this.player.cell, targets),
       /** The last cell the player stood on that no group moves (where the clockwork will put a rider it cannot carry on). */

@@ -8,7 +8,7 @@ const { describeBackend, launch } = require('../../tests/e2e/browser.cjs');
 
 const BASE = process.env.BASE_URL ?? 'http://localhost:4173/';
 const OUT = process.env.REVIEW_OUT ?? path.resolve(__dirname, '..', '..', 'artifacts', 'review');
-const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing').split(',').map((s) => s.trim()));
+const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,close').split(',').map((s) => s.trim()));
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -45,21 +45,72 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing'
     await page.close();
   }
 
-  // the grid game's thread: frames through a swing of area 2 (the debug hook drives it)
+  // the grid game's thread: frames through a swing of area 2 (the long thread from -16,3,6 to -12,3,6), seen from the side
   if (ONLY.has('swing')) {
     const page = await fresh();
     try {
-      await page.goto(`${BASE}?stage=proto&debug=1&shots=1`, { waitUntil: 'load' });
-      await page.waitForFunction(() => window.__shots && window.__shots.ready(), null, { timeout: 180000 });
-      const frames = await page.evaluate(() => (window.__fold && window.__fold.swingFrames ? window.__fold.swingFrames.length : -1));
-      if (frames < 0) console.log('  swing: no __fold.swingFrames hook in this build');
-      else
-        for (let i = 0; i < frames; i++) {
-          await page.evaluate((k) => window.__fold.swingFrames.show(k), i);
-          await save(page, `swing-${String(i).padStart(2, '0')}`);
+      await page.goto(`${BASE}?stage=proto&debug=1&q=high`, { waitUntil: 'load' });
+      await page.waitForFunction(() => !!window.__fold, null, { timeout: 120000 });
+      await page.waitForFunction(() => { const b = document.querySelector('.btn.primary'); return !!b && !b.disabled; }, null, { timeout: 180000 });
+      await page.evaluate(() => window.__fold.start());
+      await page.waitForTimeout(500);
+      await page.evaluate(() => window.__fold.simulate(4));
+      await page.evaluate(() => { document.getElementById('hud').style.display = 'none'; });
+      const FRAMES = 9;
+      let seconds = null;
+      for (let i = 0; i < FRAMES; i++) {
+        await page.evaluate(() => window.__fold.halt(true));
+        await page.evaluate(() => { window.__fold.teleport([-16, 3, 6]); window.__fold.setYaw(-Math.PI / 2 + 0.55); });
+        await page.evaluate(() => window.__fold.simulate(1.2));
+        await page.keyboard.press('Space');
+        await page.evaluate(() => window.__fold.simulate(0.01));
+        if (seconds === null) seconds = await page.evaluate(() => window.__fold.live().swing?.seconds ?? null);
+        if (seconds === null) {
+          console.log('  swing: Space did not start a swing');
+          break;
         }
+        const at = (seconds * i) / (FRAMES - 1);
+        if (at > 0) await page.evaluate((s) => window.__fold.simulate(s), Math.min(at, seconds - 0.02));
+        const l = await page.evaluate(() => window.__fold.live().swing);
+        await page.waitForTimeout(400);
+        await save(page, `swing-${String(i).padStart(2, '0')}${l ? `-${l.phase ?? ''}` : ''}`);
+        await page.evaluate(() => window.__fold.halt(false));
+        await page.evaluate(() => window.__fold.simulate(3));
+      }
     } catch (e) {
       console.log(`  swing failed: ${e.message}`);
+    }
+    await page.close();
+  }
+
+  // the grid game close up: the follow camera at a spread of walkable cells of each section, looking four ways (seams, joints, edges)
+  for (const [part, stage] of [['close1', null], ['close2', 'proto']]) {
+    if (!ONLY.has('close')) continue;
+    const page = await fresh();
+    try {
+      await page.goto(`${BASE}?debug=1&q=high${stage ? `&stage=${stage}` : ''}`, { waitUntil: 'load' });
+      await page.waitForFunction(() => !!window.__fold, null, { timeout: 120000 });
+      await page.waitForFunction(() => { const b = document.querySelector('.btn.primary'); return !!b && !b.disabled; }, null, { timeout: 180000 });
+      await page.evaluate(() => window.__fold.start());
+      await page.waitForTimeout(500);
+      await page.evaluate(() => window.__fold.simulate(4));
+      await page.evaluate(() => { document.getElementById('hud').style.display = 'none'; });
+      for (let sec = 0; sec < 3; sec++) {
+        const ok = await page.evaluate((i) => { try { window.__fold.scene(i, {}); return true; } catch { return false; } }, sec);
+        if (!ok) break;
+        const cells = await page.evaluate(() => window.__fold.walkCells());
+        const pick = [0.15, 0.5, 0.85].map((f) => cells[Math.floor(f * (cells.length - 1))]).filter((c, i, a) => c && a.indexOf(c) === i);
+        for (const [n, key] of pick.entries()) {
+          const yaw = (n * Math.PI) / 2 + 0.6;
+          await page.evaluate(([k, y]) => { window.__fold.halt(true); window.__fold.teleport(k.split(',').map(Number)); window.__fold.setYaw(y); }, [key, yaw]);
+          await page.evaluate(() => window.__fold.simulate(1.5));
+          await page.waitForTimeout(400);
+          await save(page, `${part}-s${sec + 1}-${n}`);
+          await page.evaluate(() => window.__fold.halt(false));
+        }
+      }
+    } catch (e) {
+      console.log(`  ${part} failed: ${e.message}`);
     }
     await page.close();
   }
