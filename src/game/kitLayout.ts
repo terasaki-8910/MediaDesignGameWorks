@@ -35,7 +35,7 @@ const isRoad = (m: ModuleInstance) => m.type === 'bridge' || m.type === 'tower' 
 export const isStreet = (m: ModuleInstance) => m.type === 'bridge' && !!m.params.lamps && m.params.length >= 4;
 /**
  * The edge piece where another slab can stand against this one. The kit's `edge_flush` is a plain face that is hidden by
- * its neighbour (and baked so: it is black where it shows). The arm tower's deck and the street show theirs for most of
+ * its neighbour (kit.ts dresses it as a face that looks out, for where the neighbour has turned away). The arm tower's deck and the street show theirs for most of
  * the game (the tower turns, the street hangs), so they have their own: the cornice cut into the slab.
  */
 const flushEdge = (m: ModuleInstance) => (m.type === 'tower' ? 'tower_edge' : isStreet(m) ? 'street_edge' : 'edge_flush');

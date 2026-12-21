@@ -9,7 +9,7 @@ import { isOpenLevel, loadOpenLevel } from '../../src/open/levels/index.ts';
 import { area3 } from '../../src/open/levels/area3.ts';
 import { playground } from '../../src/open/levels/playground.ts';
 import {
-  BOTTOM_TONE, PAVING_CELL, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, SUN_FACE, SUN_FULL, TOP_TONE, TURNING_EXPOSURE, TURN_TONE, boxGeometries, corniceMatrices, craneGeometry, planSupports, sunExposure, turningExposure, uvOffset, upFaces, wallTone,
+  BOTTOM_TONE, COPING_H, COPING_OUT, COPING_UNDER_TONE, COPING_VERTS, PAVING_CELL, PAVING_REPEAT, SIDE_FALL, SIDE_LOW_TONE, SIDE_TOP_TONE, STONE_REPEAT, SUN_FACE, SUN_FULL, TOP_TONE, TURNING_EXPOSURE, TURN_TONE, boxGeometries, corniceMatrices, craneGeometry, planSupports, sunExposure, turningExposure, uvOffset, upFaces, wallTone,
 } from '../../src/open/render.ts';
 import { clearRun, loadRun, saveKey, saveRun, type RunStore } from '../../src/open/save.ts';
 import type { BoxDef, GroupDef, LevelDef, V3 } from '../../src/open/types.ts';
@@ -81,6 +81,9 @@ test('the playground: what it asks of the background', () => {
 // --- boxes -------------------------------------------------------------------------------------------------------------------
 
 /** The vertices of a geometry as { x, y, z, n, tone, u, v }. */
+/** The vertices of a box's own faces, without its coping (the lip outside its footprint, and the ring on top of the lip). */
+const bare = <T extends { x: number; z: number; n: number[] }>(vs: T[], r: { x0: number; x1: number; z0: number; z1: number }): T[] =>
+  vs.filter((v) => v.x >= r.x0 - 1e-6 && v.x <= r.x1 + 1e-6 && v.z >= r.z0 - 1e-6 && v.z <= r.z1 + 1e-6 && v.n[1] !== 1);
 const vertices = (g: ReturnType<typeof boxGeometries>['stone']) => {
   const pos = g!.getAttribute('position');
   const nor = g!.getAttribute('normal');
@@ -95,13 +98,14 @@ test("a paving box: its top goes to the paving mesh (cut into cells, at a tone o
   const top = vertices(g.paving);
   assert.ok(top.length >= 4 * (8 / PAVING_CELL) ** 2, 'cut into cells of PAVING_CELL metres');
   assert.ok(top.every((v) => v.n[1] === 1 && v.tone <= TOP_TONE + 1e-4 && v.tone >= 0.85 * TOP_TONE && v.y === 0), 'tops face up, at the top tone times the tint (never above it, never more than 15 % under)');
-  const stone = vertices(g.stone);
+  assert.equal(vertices(g.stone).length, 20 + COPING_VERTS, 'the bottom, four walls and the coping');
+  const stone = bare(vertices(g.stone), { x0: 0, x1: 8, z0: 0, z1: 8 });
   assert.equal(stone.length, 20, 'the bottom and four walls');
   assert.ok(stone.filter((v) => v.n[1] === -1).every((v) => near(v.tone, BOTTOM_TONE)));
   assert.ok(stone.filter((v) => v.n[1] === 0).every((v) => v.tone <= SIDE_TOP_TONE + 1e-4 && v.tone >= SIDE_LOW_TONE * SUN_FACE - 1e-4));
   const s = boxGeometries([{ id: 's', min: [0, 0, 0], max: [4, 2, 4], look: 'stone' }]);
   assert.ok(vertices(s.paving).every((v) => v.y === 2 && v.n[1] === 1), 'the walkable top of a stone box is paving, as the brief says');
-  assert.equal(s.stone!.getAttribute('position').count, 20, 'its bottom and four walls are stone');
+  assert.equal(s.stone!.getAttribute('position').count, 20 + COPING_VERTS, 'its bottom, four walls and coping are stone');
   const none = boxGeometries([{ id: 'n', min: [0, 0, 0], max: [4, 2, 4] }]);
   assert.ok(none.paving && none.stone, 'no look is stone');
 });
@@ -119,14 +123,14 @@ test('walls: the tone falls from 0.6 at the top edge to 0.35, twenty metres lowe
   assert.equal(sunExposure([0, 0, -1]), 0);
   assert.equal(sunExposure([1, 0, 0]), 0);
   const tall = boxGeometries([{ id: 't', min: [0, -30, 0], max: [4, 10, 4], look: 'stone' }], () => -96);
-  const walls = vertices(tall.stone).filter((v) => v.n[1] === 0);
+  const walls = bare(vertices(tall.stone), { x0: 0, x1: 4, z0: 0, z1: 4 }).filter((v) => v.n[1] === 0);
   assert.deepEqual([...new Set(walls.map((v) => v.y))].sort((a, b) => a - b), [-96, -10, 10], 'rows at the top, 20 m lower, and the drawn bottom');
   for (const v of walls) assert.ok(near(v.tone, wallTone(10, v.y, sunExposure(v.n as V3))));
   const toneOf = (n: V3) => walls.find((v) => v.n[0] === n[0] && v.n[2] === n[2] && v.y === 10)!.tone;
   assert.ok(toneOf([0, 0, 1]) < toneOf([0, 0, -1]) && toneOf([-1, 0, 0]) < toneOf([1, 0, 0]), 'a wall in the sun is darker than one in shade: the sun lights it about four times as hard as a top');
   assert.ok(near(toneOf([0, 0, -1]), SIDE_TOP_TONE) && near(toneOf([1, 0, 0]), SIDE_TOP_TONE), "walls in shade keep the brief's 0.6");
   const thin = boxGeometries([{ id: 'u', min: [0, 0, 0], max: [4, 5, 4], look: 'stone' }]);
-  assert.deepEqual([...new Set(vertices(thin.stone).filter((v) => v.n[1] === 0).map((v) => v.y))].sort(), [0, 5], 'a low wall has no extra row');
+  assert.deepEqual([...new Set(bare(vertices(thin.stone), { x0: 0, x1: 4, z0: 0, z1: 4 }).filter((v) => v.n[1] === 0).map((v) => v.y))].sort(), [0, 5], 'a low wall has no extra row');
 });
 
 test('the walls of a group that turns about y have no side to the sun (the mean exposure); about x or z every face has the one tone between the walls and the tops: a wall there may become a deck', () => {
@@ -221,7 +225,7 @@ test("UVs are metres on each face's plane: paving every 4 m and stone every 3 m,
     assert.ok(near(v.u, v.x / PAVING_REPEAT + ou) && near(v.v, v.z / PAVING_REPEAT + ov), 'top: u from x, v from z');
   }
   assert.ok(near(Math.max(...top.map((v) => v.u)) - Math.min(...top.map((v) => v.u)), 2), '8 m of paving is two repeats');
-  const south = vertices(g.stone).filter((v) => v.n[2] === 1);
+  const south = bare(vertices(g.stone), { x0: 4, x1: 12, z0: 8, z1: 16 }).filter((v) => v.n[2] === 1);
   const width = Math.max(...south.map((v) => v.u)) - Math.min(...south.map((v) => v.u));
   const height = Math.max(...south.map((v) => v.v)) - Math.min(...south.map((v) => v.v));
   assert.ok(near(width, 8 / STONE_REPEAT) && near(height, 1 / STONE_REPEAT), 'a wall: 3 m per repeat both ways');
@@ -336,4 +340,24 @@ test('?stage= is an open level only when the registry has it', async () => {
   assert.equal((await loadOpenLevel('playground')).id, 'playground');
   assert.equal((await loadOpenLevel('area3')).id, 'area3');
   await assert.rejects(loadOpenLevel('nope'));
+});
+
+test('the coping: a lip along the top edge of a box that keeps its walls, lighter than the wall, shadowed under, a hair under the top; none on a fold about x or z, none under a cornice', () => {
+  const g = boxGeometries([{ id: 'c', min: [0, -2, 0], max: [6, 0, 4], look: 'stone' }]);
+  const all = vertices(g.stone);
+  const lip = all.filter((v) => !bare([v], { x0: 0, x1: 6, z0: 0, z1: 4 }).length);
+  assert.equal(lip.length, COPING_VERTS);
+  const out = lip.filter((v) => v.n[1] === 0);
+  assert.ok(out.every((v) => near(Math.min(Math.abs(v.x - -COPING_OUT), Math.abs(v.x - (6 + COPING_OUT)), Math.abs(v.z - -COPING_OUT), Math.abs(v.z - (4 + COPING_OUT))), 0)), 'its walls stand COPING_OUT proud');
+  assert.ok(out.every((v) => v.y <= -0.01 + 1e-6 && v.y >= -COPING_H - 1e-6), 'from a hair under the top down COPING_H');
+  for (const v of out) assert.ok(v.tone > wallTone(0, v.y, sunExposure(v.n as V3)) - 1e-9, 'lighter than the wall');
+  const under = lip.filter((v) => v.n[1] === -1);
+  assert.ok(under.length === 4 && under.every((v) => near(v.tone, COPING_UNDER_TONE) && near(v.y, -COPING_H)), 'closed underneath, in shadow');
+  assert.ok(lip.filter((v) => v.n[1] === 1).every((v) => near(v.y, -0.01)), 'its top a hair under the box top, so a neighbour at the same height hides it');
+  const fold = boxGeometries([{ id: 'f', min: [0, -2, 0], max: [6, 0, 4], look: 'stone', group: 'g' }], undefined, { turning: 'x' });
+  assert.equal(vertices(fold.stone).filter((v) => !bare([v], { x0: 0, x1: 6, z0: 0, z1: 4 }).length).length, 0, 'a fold about x has none (its walls are decks in some pose)');
+  const spin = boxGeometries([{ id: 's', min: [0, -2, 0], max: [6, 0, 4], look: 'stone', group: 'g' }], undefined, { turning: 'y' });
+  assert.equal(spin.stone!.getAttribute('position').count, 20 + COPING_VERTS, 'a turntable keeps its walls, and its coping');
+  const thin = boxGeometries([{ id: 't', min: [0, -0.2, 0], max: [6, 0, 4], look: 'stone' }]);
+  assert.equal(thin.stone!.getAttribute('position').count, 20, 'a slab thinner than two copings has none');
 });

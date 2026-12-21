@@ -248,7 +248,8 @@ export function* planSteps(seed: number, keepOut: readonly KeepOut[] = []): Gene
   const firsts = new Set(lots.filter((lot) => forced.get(lot.cell) === MODELS[lot.model].name));
   const first = (lot: Lot) => firsts.has(lot);
   const foot = MODEL_INDEX.get('pier_foot')!;
-  const feet: Lot[] = keepOut.map((k) => ({ model: foot, u: k.a, v: k.b, swap: false, flip: false, scale: k.foot, sy: 1, cell: -1 }));
+  // (a keep-out with no foot is a square kept clear and nothing more: the final level's piers come down onto its own street)
+  const feet: Lot[] = keepOut.filter((k) => k.foot > 0).map((k) => ({ model: foot, u: k.a, v: k.b, swap: false, flip: false, scale: k.foot, sy: 1, cell: -1 }));
   const entry = (lot: Lot, prop: boolean): MorphBuilding => ({
     lot, model: lot.model, prop, alive: STRUCTURES.map(() => false), sy: STRUCTURES.map(() => lot.sy), sink: STRUCTURES.map(() => 0.5),
     lod: STRUCTURES.map(() => 1 as const), presence: [],

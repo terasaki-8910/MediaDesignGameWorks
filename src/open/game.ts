@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { Sound } from '../game/audio.ts';
 import { createBackground, setupEnvironment } from '../game/backdrop.ts';
+import { GROUND_Y } from '../game/foldcity/sheet.ts';
 import { fmtTime } from '../game/bestTimes.ts';
 import { CameraRig, type CameraSettings } from '../game/camera.ts';
 import { Engine } from '../game/engine.ts';
@@ -11,10 +12,11 @@ import type { Background } from '../game/foldcity/foldcity.ts';
 import { Hud, escapeHtml, type KeyHelp, type Settings } from '../game/hud.ts';
 import { Input } from '../game/input.ts';
 import { Kit } from '../game/kit.ts';
-import { giltTakesSky, type Sun } from '../game/look.ts';
+import { LOOK, giltTakesSky, type Sun } from '../game/look.ts';
 import { createMaterials, type Materials } from '../game/materials.ts';
 import { cloakAvatar, type Avatar } from '../game/player.ts';
-import { areaOf, markCleared } from '../game/progress.ts';
+import { areaOf, areaUrl, markCleared, nextArea } from '../game/progress.ts';
+import { OPEN_LEVEL_IDS } from './levels/index.ts';
 import { FrameProbe, PLANS, isQualitySetting, stepDownFor, type Quality } from '../game/quality.ts';
 import { Stepper } from '../game/stepper.ts';
 import { defaultConsent } from '../game/telemetry.ts';
@@ -25,7 +27,8 @@ import tunables from '../stages/tunables.json';
 import type { VisualTheme } from '../core/types.ts';
 import { OpenControls, type Button, type CameraPose } from './controls.ts';
 import { OpenHud, type CompassTarget } from './hud.ts';
-import { RESPAWN_TIME, createPlayer, idleInput, stepPlayer, type PlayerState } from './physics.ts';
+import { RESPAWN_TIME, checkTurn, createPlayer, idleInput, stepPlayer, tethersAt, type PlayerState } from './physics.ts';
+import { pathAt } from '../game/swing.ts';
 import { LevelView, planSupports, type SupportPlan } from './render.ts';
 import { clearRun, loadRun, saveRun } from './save.ts';
 import type { LevelDef, OpenEvent, V3 } from './types.ts';
@@ -95,6 +98,23 @@ export interface OpenGameOptions {
   level: LevelDef;
 }
 
+
+/** The review pictures' poses, by level (see `reviewViews` in the debug hooks). */
+const REVIEW_VIEWS: Record<string, { id: string; player: V3; yaw: number; pitch: number }[]> = {
+  area3: [
+    { id: 'plaza-west', player: [0, 10, 70], yaw: Math.PI / 2, pitch: 0.12 },
+    { id: 'plaza-back', player: [0, 10, 80], yaw: Math.PI, pitch: 0.2 },
+  ],
+  final: [
+    { id: 'street', player: [-60, -96, -20], yaw: Math.PI / 2, pitch: 0.05 },
+    { id: 'street-up', player: [-20, -96, -42], yaw: -Math.PI / 4, pitch: -0.35 },
+    { id: 'drawbridge', player: [-8, -60, -37], yaw: Math.PI / 2, pitch: 0.3 },
+    { id: 'pads', player: [-9, -60, -22], yaw: Math.PI / 2, pitch: 0.25 },
+    { id: 'roof', player: [-119, -43.92, -50], yaw: -Math.PI / 2, pitch: 0.2 },
+    { id: 'crown', player: [5, -10, -36], yaw: Math.PI / 2, pitch: 0.3 },
+  ],
+};
+
 export class OpenGame {
   readonly level: LevelDef;
   readonly engine: Engine;
@@ -141,6 +161,13 @@ export class OpenGame {
   private readonly camDir = new THREE.Vector3();
   private readonly feetVec = new THREE.Vector3();
   private readonly keystoneTotal: number;
+  /** What the keystones are called on screen: 要石, or the level's own name for them (印 in the final level). */
+  private get ksName(): string {
+    return this.level.keystoneName?.ja ?? '要石';
+  }
+  /** The tether the player could swing along now (on its pad, the camera facing its thread), and the fold preview of the handle in reach. */
+  private tetherId: string | null = null;
+  private preview: { group: string; index: number; ok: boolean }[] = [];
   private readonly craneTotal: number;
 
   constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement, opts: OpenGameOptions) {
@@ -156,7 +183,8 @@ export class OpenGame {
     const quality = this.engine.quality;
     this.autoChoice = this.settings.quality === 'auto' ? quality : this.engine.guess;
     this.M = createMaterials(theme.accent);
-    const env = setupEnvironment(this.engine.scene, this.engine.renderer, quality);
+    // (the final level walks the city's streets: the play area's haze is measured from them, so the player there is not in the haze of the depths)
+    const env = setupEnvironment(this.engine.scene, this.engine.renderer, quality, { hazeLevel: level.cityGround ? GROUND_Y + LOOK.hazeLevel : undefined });
     this.sun = env.sun;
     this.sky = env.sky.catch((e) => console.warn('sky not loaded, keeping the haze colour:', e));
     this.engine.beforeRender = () => this.sun.follow(this.engine.camera, this.player.feet[1], this.rig.shadowView());
@@ -164,6 +192,7 @@ export class OpenGame {
     this.city = createBackground(theme, {
       variant: query.get('city') ?? 'horizon', morph: query.get('morph'), debug: query.get('bgdebug'), farWindows: query.get('farwin') === '1',
       tune: query.get('bgtune'), buildings: query.get('bldg'), detail: PLANS[quality].city, keepOut: this.plan.keepOut,
+      playFloor: level.cityGround ? level.killY : undefined,
     });
     this.engine.scene.add(this.city.group);
     this.world = new OpenWorld(level);
@@ -461,7 +490,14 @@ export class OpenGame {
     }
     // what is drawn follows the world (not while paused: nothing in it moves then)
     const playing = this.mode === 'play';
-    this.view?.update(this.mode === 'pause' ? 0 : dt, { aim: playing ? this.aimId : null, handle: playing ? this.handleId : null, thread: this.threadNow() });
+    const tetherLine = playing ? this.tetherLineNow() : null;
+    this.view?.update(this.mode === 'pause' ? 0 : dt, {
+      aim: playing && !this.tetherId ? this.aimId : null, handle: playing ? this.handleId : null, thread: this.threadNow(),
+      preview: playing ? this.preview : [], tether: tetherLine,
+    });
+    // the speed of a swing, a zip or a tether widens the follow camera (camera.ts: none with reduceMotion)
+    const pm = this.player.mode;
+    this.rig.speedKick = pm === 'swing' || pm === 'zip' || pm === 'tether' || (!this.player.grounded && pm === 'move') ? Math.min(1, Math.max(0, (Math.hypot(...this.player.vel) - 9) / 16)) : 0;
     this.placeAvatar();
     if (this.avatar && this.mode !== 'pause') {
       this.avatarRoot.updateMatrixWorld(true); // (the figure reads its own world position to see how it moves)
@@ -488,13 +524,15 @@ export class OpenGame {
     const cam = this.cameraPose();
     const aimed = est ? null : this.controls.aim(this.world, this.player.chest(), cam);
     this.aimId = aimed;
-    const input = est ? idleInput() : this.controls.read(cam, aimed);
+    this.tetherId = est ? null : this.pickTether(cam);
+    const input = est ? idleInput() : this.controls.read(cam, aimed, this.tetherId);
     const events = stepPlayer(this.world, this.player, input, dt);
     if (!est) this.run.seconds += dt;
     this.handleEvents(events);
     this.updateClockTicks();
     if (this.mode === 'play') {
       this.updatePrompt(est);
+      this.updatePreview();
       // a return to the last safe floor: the screen goes dark and comes back over the respawn time
       const want = this.player.mode === 'respawn' ? 1 : 0;
       this.darkness += Math.sign(want - this.darkness) * Math.min(Math.abs(want - this.darkness), dt / (RESPAWN_TIME / 2));
@@ -525,9 +563,48 @@ export class OpenGame {
     this.avatarRoot.visible = p.mode !== 'respawn';
   }
 
+  /** The tether whose pad the player stands at and whose far pad lies most nearly the way the camera looks (within 60 degrees), or null. */
+  private pickTether(cam: CameraPose): string | null {
+    const p = this.player;
+    if (p.mode !== 'move' || !p.grounded) return null;
+    const fx = -Math.sin(cam.yaw);
+    const fz = -Math.cos(cam.yaw);
+    let best: string | null = null;
+    let bestDot = 0.5;
+    for (const t of tethersAt(this.world, p.feet)) {
+      const to = this.level.tethers?.find((x) => x.id === t.to);
+      if (!to) continue;
+      const dx = to.at[0] - t.at[0];
+      const dz = to.at[2] - t.at[2];
+      const l = Math.hypot(dx, dz) || 1;
+      const d = (dx * fx + dz * fz) / l;
+      if (d > bestDot) {
+        bestDot = d;
+        best = t.id;
+      }
+    }
+    return best;
+  }
+
+  /** The thread of the tether the player could swing along now, from ring to ring (null: none). */
+  private tetherLineNow(): { from: V3; to: V3 } | null {
+    if (!this.tetherId) return null;
+    const t = this.level.tethers?.find((x) => x.id === this.tetherId);
+    const to = t ? this.level.tethers?.find((x) => x.id === t.to) : undefined;
+    return t && to ? { from: t.ring, to: to.ring } : null;
+  }
+
   /** The thread while swinging or zipping: from the hand (the chest, 0.3 m forward) to the ring. */
   private threadNow(): { from: V3; to: V3 } | null {
     const p = this.player;
+    if (p.mode === 'tether' && p.tether) {
+      // the thread holds until the release, from the hand to the far pad's ring
+      const phase = pathAt(p.tether.path, p.tether.t).phase;
+      const to = this.level.tethers?.find((t) => t.id === p.tether!.to);
+      if (!to || (phase !== 'leave' && phase !== 'swing')) return null;
+      const c = p.chest();
+      return { from: [c[0] - Math.sin(p.yaw) * 0.3, c[1], c[2] - Math.cos(p.yaw) * 0.3], to: to.ring };
+    }
     const id = p.mode === 'swing' ? p.anchor : p.mode === 'zip' ? (p.zip?.anchor ?? null) : null;
     if (!id) return null;
     const c = p.chest();
@@ -552,6 +629,12 @@ export class OpenGame {
           break;
         case 'zipStart':
           this.sound.swing(0.5);
+          break;
+        case 'tetherStart':
+          this.sound.swing(e.seconds);
+          break;
+        case 'tetherEnd':
+          this.sound.land(false);
           break;
         case 'turnStart': {
           const g = this.world.groupDef(e.group);
@@ -582,7 +665,7 @@ export class OpenGame {
     let html: string;
     if (e.reason === 'locked') {
       const need = (this.world.handleDef(e.handle)?.requires ?? 0) - this.world.keystones;
-      html = `<span class="blocked">要石があと ${Math.max(1, need)} 個要る</span>`;
+      html = `<span class="blocked">${this.ksName}があと ${Math.max(1, need)} 個要る</span>`;
     } else if (e.reason === 'end') html = '<span class="blocked">これ以上は回せません</span>';
     else if (e.reason === 'player') html = '<span class="blocked">干渉しています：あなたの立ち位置</span>';
     else {
@@ -606,7 +689,7 @@ export class OpenGame {
     this.updateStatus();
     if (kind === 'keystone') {
       this.sound.chime();
-      this.hud.toast(`要石 ${this.world.keystones} / ${this.keystoneTotal}`, 'KEYSTONE');
+      this.hud.toast(`${this.ksName} ${this.world.keystones} / ${this.keystoneTotal}`, (this.level.keystoneName?.en ?? 'keystone').toUpperCase());
     } else {
       this.sound.select();
       this.hud.toast(`折り鶴 ${this.world.collected.size - this.world.keystones} / ${this.craneTotal}`, 'PAPER CRANE');
@@ -615,7 +698,7 @@ export class OpenGame {
 
   private updateStatus(): void {
     const k = this.world.keystones;
-    this.hud.status(`${this.level.title.ja}\n要石 ${k} / ${this.keystoneTotal} ・ 折り鶴 ${this.world.collected.size - k} / ${this.craneTotal}`);
+    this.hud.status(`${this.level.title.ja}\n${this.ksName} ${k} / ${this.keystoneTotal} ・ 折り鶴 ${this.world.collected.size - k} / ${this.craneTotal}`);
   }
 
   /** A clockwork platform that is about to move ticks, once (0.45 s before). */
@@ -636,14 +719,15 @@ export class OpenGame {
     if (this.note && this.time < this.note.until) lines.push(this.note.html);
     else if (!establishing) {
       this.note = null;
-      if (this.aimId !== null && this.player.mode === 'move') lines.push('<kbd>左クリック</kbd> 振る　<kbd>右クリック</kbd> 引き寄せる');
+      if (this.tetherId !== null) lines.push(`<kbd>左クリック</kbd> 渡る${this.tetherLabel()}`);
+      else if (this.aimId !== null && this.player.mode === 'move') lines.push('<kbd>左クリック</kbd> 振る　<kbd>右クリック</kbd> 引き寄せる');
       if (this.player.mode === 'move' && this.player.grounded) {
         const near = this.world.handlesInReach(this.player.chest()).filter((c) => c.visible);
         const pick = near.find((c) => c.unlocked) ?? near[0];
         if (pick) {
           const h = pick.def;
           const label = escapeHtml(h.label?.ja ?? h.id);
-          if (!pick.unlocked) lines.push(`${label}（要石があと ${(h.requires ?? 0) - this.world.keystones} 個要る）`);
+          if (!pick.unlocked) lines.push(`${label}（${this.ksName}があと ${(h.requires ?? 0) - this.world.keystones} 個要る）`);
           else {
             this.handleId = h.id;
             const g = this.world.groupDef(h.controls);
@@ -654,6 +738,22 @@ export class OpenGame {
       }
     }
     this.hud.prompt(lines.length ? lines.map((l) => `<div class="line">${l}</div>`).join('') : null);
+  }
+
+  private tetherLabel(): string {
+    const t = this.level.tethers?.find((x) => x.id === this.tetherId);
+    return t?.label ? `　${escapeHtml(t.label.ja)}` : '';
+  }
+
+  /** The fold preview (the final level): the poses the handle in reach would turn its group to, each way, and whether it can. */
+  private updatePreview(): void {
+    this.preview = [];
+    if (!this.level.foldPreview || !this.handleId || this.player.mode !== 'move' || !this.player.grounded) return;
+    for (const dir of [-1, 1] as const) {
+      const c = checkTurn(this.world, this.player, dir);
+      if (!c || !c.plan) continue;
+      this.preview.push({ group: c.group, index: c.plan.to, ok: c.ok });
+    }
   }
 
   /** The compass: the heading of the camera, and the keystones not yet in (the goal once all are). */
@@ -699,6 +799,8 @@ export class OpenGame {
       ...keystones.sort((a, b) => a[1] - b[1]).map(([id, t]) => ({ name: this.world.objectiveDef(id)?.label?.ja ?? id, value: fmtTime(t) })),
       { name: '折り鶴', value: `${this.world.collected.size - k} / ${this.craneTotal}` },
     ];
+    // the way on: the next area, where this one is an area of the game (area 3 leads to the final level)
+    const next = areaOf(this.level.id) ? nextArea(this.level.id, new Set(OPEN_LEVEL_IDS)) : null;
     const toTitle = () => {
       const u = new URL(location.href);
       u.searchParams.delete('stage');
@@ -708,7 +810,11 @@ export class OpenGame {
     };
     this.hud.clear({ totalSec: this.run.seconds, sections: [] }, () => {}, () => location.reload(), `${this.clearName} 踏破`, undefined, {
       rows,
-      buttons: [{ label: 'もう一度遊ぶ', primary: true, onSelect: () => location.reload() }, { label: 'タイトルへ', onSelect: toTitle }],
+      buttons: [
+        ...(next ? [{ label: `${next.name}へ進む`, primary: true, onSelect: () => location.assign(areaUrl(next.id, this.level.id, location.href)) }] : []),
+        { label: 'もう一度遊ぶ', primary: !next, onSelect: () => location.reload() },
+        { label: 'タイトルへ', onSelect: toTitle },
+      ],
     });
   }
 
@@ -749,6 +855,8 @@ export class OpenGame {
       },
       /** The high view the establishing view begins from (what the overview shot pins). */
       overview: () => overviewPose(this.level),
+      /** Player poses that the review pictures (tools/review/capture.cjs) take of this level: yaw 0 faces north, pi/2 west. */
+      reviewViews: (): { id: string; player: V3; yaw: number; pitch: number }[] => REVIEW_VIEWS[this.level.id] ?? [],
       player: () => {
         const p = this.player;
         return { feet: v3(p.feet), vel: v3(p.vel), mode: p.mode, grounded: p.grounded, groundBox: p.groundBox, anchor: p.anchor, yaw: p.yaw };

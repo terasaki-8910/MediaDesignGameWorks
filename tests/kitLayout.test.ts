@@ -6,6 +6,7 @@ import { CompiledStage } from '../src/core/compile.ts';
 import { cellFloor } from '../src/core/math.ts';
 import type { StageFile } from '../src/core/types.ts';
 import { edgeKey, PIER_DEPTH, planSlabs } from '../src/game/kitLayout.ts';
+import { FLUSH_ROWS, flushFace } from '../src/game/kit.ts';
 
 const cs = new CompiledStage(JSON.parse(readFileSync('src/stages/area1.json', 'utf8')) as StageFile);
 const plan = planSlabs(cs);
@@ -89,4 +90,38 @@ test('the walking line runs along the roads, onto the turning bridges and into t
   assert.ok((plan.walkModules.get('m_bridge1') ?? []).length >= 2);
   // from the plaza cell where the north road arrives to the plaza's middle
   assert.ok(plan.walkWorld.some((w) => w.a.distanceTo(new THREE.Vector3(-38, 12, -2)) < 0.01 && w.b.distanceTo(new THREE.Vector3(-38, 12, 2)) < 0.01));
+});
+
+test("the plain slab edge is a dressed face that looks out: lit arris, a shadowed joint, the kit's attribute types", () => {
+  const like = new THREE.BufferGeometry();
+  like.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+  like.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(12), 3));
+  like.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(8), 2));
+  like.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(8), 2));
+  like.setAttribute('color', new THREE.BufferAttribute(new Uint16Array(16), 4, true));
+  like.setIndex(new THREE.BufferAttribute(new Uint16Array(6), 1));
+  const g = flushFace(like);
+  for (const name of Object.keys(like.attributes)) {
+    assert.equal(g.attributes[name].array.constructor, like.attributes[name].array.constructor, `${name} keeps its array type (it merges with the rest of the stone)`);
+    assert.equal(g.attributes[name].itemSize, like.attributes[name].itemSize);
+    assert.equal(g.attributes[name].normalized, like.attributes[name].normalized);
+  }
+  // every triangle faces out of the slab (-z: the piece is modelled on the north edge), as the cornice's faces do
+  const p = g.attributes.position;
+  const idx = g.index!;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  for (let t = 0; t < idx.count; t += 3) {
+    a.fromBufferAttribute(p, idx.getX(t));
+    b.fromBufferAttribute(p, idx.getX(t + 1));
+    c.fromBufferAttribute(p, idx.getX(t + 2));
+    const n = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    assert.ok(n.z < -0.999, `triangle ${t / 3} faces out (${n.toArray()})`);
+  }
+  // it spans the slab's edge, top to foot, and is shaded like cut stone, not baked black
+  const ys = Array.from({ length: p.count }, (_, i) => p.getY(i));
+  assert.equal(Math.max(...ys), 0);
+  assert.ok(Math.abs(Math.min(...ys) + 0.6) < 1e-6);
+  const shades = FLUSH_ROWS.map((r) => r.shade);
+  assert.ok(Math.min(...shades) >= 0.33, `no row is near black (${shades})`);
+  assert.ok(shades[0] > shades[2] + 0.2 && shades[3] > shades[2], 'a lit arris over a shadowed joint');
 });

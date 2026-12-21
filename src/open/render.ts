@@ -60,6 +60,19 @@ export const turningExposure = (axis: 'x' | 'y' | 'z'): number => (axis === 'y' 
 export const TURN_TONE = (SIDE_TOP_TONE + TOP_TONE) / 2;
 /** Paving tops are cut at every PAVING_CELL metres of the texture's own repeat (the kit's slab_top is cut 8 x 8 in a 4 m cell), so the colour can vary by place. */
 export const PAVING_CELL = 2;
+/**
+ * The coping: every stone or paving box that keeps its walls (not a fold about x or z, not a mass with a cornice) has a lip along its top
+ * edge, COPING_H tall and COPING_OUT proud, a little lighter than the wall (COPING_TONE) and closed underneath in shadow (COPING_UNDER_TONE),
+ * its top a hair under the box's. Without it a top and the wall under it were one surface where the light did not part them, and two
+ * boxes side by side read as one. It goes into the stone mesh: no draw call is added (COPING_VERTS vertices a box).
+ */
+export const COPING_H = 0.18;
+/** The top of a box that paves the city's own ground (BoxDef.ground): a street, a little darker than a deck in the sun. */
+export const GROUND_TONE = 0.8;
+export const COPING_OUT = 0.06;
+export const COPING_TONE = 1.25;
+export const COPING_UNDER_TONE = 0.18;
+export const COPING_VERTS = 4 * 4 + 4 + 4 * 4;
 /** A mass whose top is more than STOREY_FROM metres above the haze level (y = 0) and which is at least STOREY_MIN tall gets storeys: bands, and for stone a cornice. */
 export const STOREY_FROM = 10;
 export const STOREY_MIN = 3;
@@ -80,6 +93,8 @@ export const THIN = 3;
 export const SUPPORT_SPACING = 12;
 /** The half sides of the kit's piers (kitLayout.ts), and the platform side from which the thick one is used. */
 const PIER_HALF = { pier_a: 1.7, pier_b: 3.4 } as const;
+/** The half sides of the piers' shafts (pier.glb), below their capitals: what a walker on the final level's street meets. */
+export const PIER_SHAFT_HALF = { pier_a: 1.4, pier_b: 2.8 } as const;
 const BIG_PLATFORM = 8;
 /** pier_foot: half of its 16.8 m square at scale 1, and the clear space round it (keepout.ts: r = 8.4 * foot + 3). */
 const FOOT_HALF = 8.4;
@@ -121,7 +136,7 @@ export function planSupports(level: LevelDef): SupportPlan {
   const piers: PierSpot[] = [];
   const keepOut: KeepOut[] = [];
   for (const b of level.boxes) {
-    if (b.group !== undefined) continue;
+    if (b.group !== undefined || b.look === 'none' || b.ground) continue; // (a box the city draws, or the paving of its streets, stands on the city's own ground already)
     const dx = b.max[0] - b.min[0];
     const dz = b.max[2] - b.min[2];
     const cx = (b.min[0] + b.max[0]) / 2;
@@ -131,7 +146,7 @@ export function planSupports(level: LevelDef): SupportPlan {
     const short = alongX ? dz : dx;
     const n = Math.max(1, Math.ceil(long / SUPPORT_SPACING));
     const spotsOf = alongX ? along(b.min[0], b.max[0], n).map((x) => ({ x, z: cz })) : along(b.min[2], b.max[2], n).map((z) => ({ x: cx, z }));
-    if (b.min[1] <= TALL_FROM) {
+    if (b.min[1] <= (level.tallFrom ?? TALL_FROM)) {
       tall.add(b.id);
       const foot = Math.min(2.5, Math.max(1, short / 4));
       for (const s of spotsOf) keepOut.push({ a: s.x, b: s.z - Z0, r: FOOT_HALF * foot + FOOT_CLEAR, foot });
@@ -142,6 +157,8 @@ export function planSupports(level: LevelDef): SupportPlan {
     }
   }
   keepOut.push(...pierKeepOut(piers));
+  // where the city's ground is walked (the final level) a pier comes down onto the street as it is: the squares stay clear, without the masonry feet
+  if (level.cityGround) for (const k of keepOut) k.foot = 0;
   return { tall, piers, keepOut };
 }
 
@@ -309,6 +326,7 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   const rs = STONE_REPEAT;
   const r: Rect = { x0, x1, z0, z1 };
   const look = b.look ?? 'stone';
+  if (look === 'none') return; // (the city draws it)
   if (look === 'gilt' || look === 'dark' || look === 'brass') {
     wholeBox(sets[look], r, y0, y1, ou, ov);
     return;
@@ -321,7 +339,7 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   const zs = cutLines(z0, z1, ov);
   const rt = PAVING_REPEAT;
   const up = (x: number, z: number): [number, number] => [x / rt + ou, z / rt + ov];
-  const topTone = flat ?? TOP_TONE;
+  const topTone = flat ?? (b.ground ? GROUND_TONE : TOP_TONE);
   for (let i = 0; i + 1 < xs.length; i++)
     for (let j = 0; j + 1 < zs.length; j++) {
       const [xa, xb, za, zb] = [xs[i], xs[i + 1], zs[j], zs[j + 1]];
@@ -347,6 +365,22 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   for (const f of ['+x', '-x', '+z', '-z'] as const) if (faces.has(f)) pavingFace(sets.paving, f, r, y0, y1, ou, ov, flat ?? SIDE_TOP_TONE);
   const kind = o.storeys ? hasStoreys(b, drawMin) : null;
   if (kind) storeys(sets, r, y0, y1, e, ou, ov, kind === 'stone');
+  if (flat === null && kind !== 'stone' && !b.ground && y1 - y0 >= COPING_H * 2) coping(sets.stone, r, y1, e, ou, ov);
+}
+
+/** The lip along a box's top edge (see COPING_H): four walls, the shadowed underside, and the top as a ring a hair under the box's. */
+function coping(stone: Acc, r: Rect, y1: number, e: (n: V3) => number, ou: number, ov: number): void {
+  const c: Rect = { x0: r.x0 - COPING_OUT, x1: r.x1 + COPING_OUT, z0: r.z0 - COPING_OUT, z1: r.z1 + COPING_OUT };
+  const top = y1 - 0.01;
+  walls(stone, c, [top, y1 - COPING_H], (n, y) => Math.min(0.9, wallTone(y1, y, e(n)) * COPING_TONE), ou, ov);
+  lid(stone, c, y1 - COPING_H, false, COPING_UNDER_TONE, ou, ov);
+  const ring: Rect[] = [
+    { x0: c.x0, x1: c.x1, z0: c.z0, z1: r.z0 },
+    { x0: c.x0, x1: c.x1, z0: r.z1, z1: c.z1 },
+    { x0: c.x0, x1: r.x0, z0: r.z0, z1: r.z1 },
+    { x0: r.x1, x1: c.x1, z0: r.z0, z1: r.z1 },
+  ];
+  for (const q of ring) lid(stone, q, top, true, SIDE_TOP_TONE + 0.25, ou, ov);
 }
 
 /**
@@ -585,6 +619,10 @@ export interface ViewState {
   handle: string | null;
   /** The thread: from the hand to the ring, or null. */
   thread: { from: V3; to: V3 } | null;
+  /** The fold preview (the final level): where the handle in reach would turn its group, each way, and whether it can. */
+  preview?: { group: string; index: number; ok: boolean }[];
+  /** A tether's thread shown from the pad the player stands at, ring to ring (null: none). */
+  tether?: { from: V3; to: V3 } | null;
 }
 
 interface RingSet {
@@ -597,6 +635,8 @@ interface RingSet {
 }
 
 const RING_R = 0.45;
+/** The hooks on the street's buildings are smaller than the level's rings. */
+const HOOK_R = 0.32;
 const RING_TUBE = 0.06;
 const KEYSTONE_R = 0.45;
 const SHAFT_H = 40;
@@ -664,6 +704,9 @@ export class LevelView {
   private readonly strips = new Map<string, { material: THREE.MeshBasicMaterial; boxes: BoxDef[] }>();
   private readonly flashes = new Map<string, { group: THREE.Group; material: THREE.MeshBasicMaterial; t: number }>();
   private gate: { holder: THREE.Group; portal: THREE.ShaderMaterial; open: number } | null = null;
+  /** The fold preview: per turn group, a ghost of its boxes for each of the two ways (cyan: it can go; red: something is in the way). */
+  private readonly ghosts = new Map<string, { ok: THREE.Group; blocked: THREE.Group }[]>();
+  private tetherLine: Thread | null = null;
   private t = 0;
   private readonly tmp = new THREE.Matrix4();
   private readonly quat = new THREE.Quaternion();
@@ -692,8 +735,20 @@ export class LevelView {
     this.boxMaterials = { paving, stone, gilt: this.gilt, dark: this.bronze, brass: this.bronze };
 
     // static boxes: a mesh per material (paving tops, stone walls, and the metals that are used); supports reach down to the city's ground
-    const statics = level.boxes.filter((b) => b.group === undefined);
+    const statics = level.boxes.filter((b) => b.group === undefined && b.look !== 'none');
     const { tall, piers } = o.plan;
+    // the boxes the city draws (its buildings and ground, in the final level): not drawn, but the camera keeps out of them
+    const unseen = level.boxes.filter((b) => b.group === undefined && b.look === 'none');
+    if (unseen.length) {
+      const geo = mergeGeometries(unseen.map((b) => new THREE.BoxGeometry(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]).translate((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2)), false);
+      if (geo) {
+        const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+        mesh.visible = false;
+        mesh.name = 'city-colliders';
+        this.root.add(mesh);
+        this.colliders.push(mesh);
+      }
+    }
     const g = boxGeometries(statics, (b) => (tall.has(b.id) ? Math.min(GROUND, b.min[1]) : b.min[1]), { storeys: true });
     this.addBoxMeshes(this.root, g);
 
@@ -708,7 +763,7 @@ export class LevelView {
         statics.some((s) => x > s.min[0] && x < s.max[0] && z > s.min[2] && z < s.max[2] && y > s.min[1] && y <= s.max[1] + 0.05);
       const all = { edges: [] as THREE.Matrix4[], corners: [] as THREE.Matrix4[], edgeTurns: [] as number[], cornerTurns: [] as number[] };
       for (const b of statics) {
-        if (b.look !== 'paving') continue;
+        if (b.look !== 'paving' || b.ground) continue;
         const c = corniceMatrices(b, flush);
         all.edges.push(...c.edges);
         all.corners.push(...c.corners);
@@ -814,6 +869,57 @@ export class LevelView {
       this.root.add(this.crane);
     } else this.crane = null;
 
+    // the fold preview: ghosts of the turn groups (area 1's language: cyan where it can go, red where it is in the way)
+    if (level.foldPreview) {
+      const accent = accentOf(M);
+      const red = new THREE.Color(1, 0.18, 0.15);
+      const fill = (c: THREE.Color, o: number) => new THREE.MeshBasicMaterial({ color: c.clone(), transparent: true, opacity: o, depthWrite: false });
+      const line = (c: THREE.Color) => new THREE.LineBasicMaterial({ color: c.clone().multiplyScalar(2.2), transparent: true, opacity: 0.95, depthWrite: false });
+      const mats = { okFill: fill(accent, 0.16), okLine: line(accent), noFill: fill(red, 0.2), noLine: line(red) };
+      for (const gd of level.groups) {
+        if (gd.kind !== 'turn') continue;
+        const boxes = level.boxes.filter((b) => b.group === gd.id);
+        const geos = boxes.map((b) => new THREE.BoxGeometry(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]).translate((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2));
+        const solid = mergeGeometries(geos, false);
+        if (!solid) continue;
+        const edges = new THREE.EdgesGeometry(solid, 30);
+        const make = (f: THREE.Material, l: THREE.Material) => {
+          const g = new THREE.Group();
+          g.matrixAutoUpdate = false;
+          g.visible = false;
+          const m = new THREE.Mesh(solid, f);
+          m.renderOrder = 5;
+          m.castShadow = m.receiveShadow = false;
+          const e = new THREE.LineSegments(edges, l);
+          e.renderOrder = 6;
+          g.add(m, e);
+          this.root.add(g);
+          return g;
+        };
+        this.ghosts.set(gd.id, [0, 1].map(() => ({ ok: make(mats.okFill, mats.okLine), blocked: make(mats.noFill, mats.noLine) })));
+      }
+    }
+    // the tethers: a gilt ring on each pad, and the thread from ring to ring while the player stands at a pad
+    if (level.tethers?.length) {
+      const rings = level.tethers.map((t) => {
+        const to = level.tethers!.find((x) => x.id === t.to);
+        const face: V3 = to ? [to.at[0] - t.at[0], 0, to.at[2] - t.at[2]] : [0, 0, 1];
+        const l = Math.hypot(face[0], face[2]) || 1;
+        return new THREE.TorusGeometry(RING_R, RING_TUBE, 8, 28).applyMatrix4(this.ringMatrix([face[0] / l, 0, face[2] / l], t.ring));
+      });
+      const posts = level.tethers.map((t) => new THREE.CylinderGeometry(0.05, 0.07, t.ring[1] - RING_R - t.at[1], 8).translate(t.ring[0], (t.ring[1] - RING_R + t.at[1]) / 2, t.ring[2]));
+      for (const [list, material] of [[rings, this.gilt], [posts, this.bronze]] as const) {
+        const merged = mergeGeometries(list, false);
+        if (!merged) continue;
+        const mesh = new THREE.Mesh(merged, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.root.add(mesh);
+      }
+      this.tetherLine = new Thread(threadMaterial(accentOf(M), 1.6, 0.85), 0.025);
+      this.root.add(this.tetherLine!.mesh);
+    }
+
     // the gate at the goal
     if (kit && kit.has('gate')) this.buildGate(kit);
     this.sync(0);
@@ -871,8 +977,10 @@ export class LevelView {
       const brackets: THREE.BufferGeometry[] = [];
       for (const a of this.o.level.anchors) {
         if (a.group !== set.group) continue;
-        const torus = new THREE.TorusGeometry(RING_R, RING_TUBE, 8, 28).applyMatrix4(this.ringMatrix(a.face, a.at));
-        ((a.requires ?? 0) > keystones ? locked : lit).push(torus);
+        const hook = a.kind === 'hook';
+        const torus = new THREE.TorusGeometry(hook ? HOOK_R : RING_R, hook ? RING_TUBE * 0.8 : RING_TUBE, 6, hook ? 16 : 28).applyMatrix4(this.ringMatrix(a.face, a.at));
+        // (a hook on a building of the street is dark bronze: there are hundreds, and only the aimed one lights)
+        (hook || (a.requires ?? 0) > keystones ? locked : lit).push(torus);
         if (a.face && Math.hypot(a.face[0], a.face[2]) > 1e-6) {
           // an arm from the ring's lowest point back towards the wall, and a small plate where it ends
           const f = vec([a.face[0], 0, a.face[2]]).normalize();
@@ -1002,6 +1110,31 @@ export class LevelView {
         this.ringGlow.visible = true;
       }
     } else this.ringGlow.visible = false;
+    // the fold preview
+    for (const [gid, pair] of this.ghosts) {
+      const want = (s.preview ?? []).filter((p) => p.group === gid);
+      pair.forEach((ghost, k) => {
+        const p = want[k];
+        ghost.ok.visible = !!p && p.ok;
+        ghost.blocked.visible = !!p && !p.ok;
+        if (!p) return;
+        const g = this.o.level.groups.find((x) => x.id === gid);
+        if (!g || g.kind !== 'turn') return;
+        const m = quarterMatrix(g.axis, quartersOf(g, p.index));
+        HOLDER_R.set(m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0, 0, 0, 0, 1);
+        HOLDER_T.makeTranslation(g.pivot[0], g.pivot[1], g.pivot[2]);
+        HOLDER_P.makeTranslation(-g.pivot[0], -g.pivot[1], -g.pivot[2]);
+        const into = p.ok ? ghost.ok : ghost.blocked;
+        into.matrix.copy(HOLDER_T).multiply(HOLDER_R).multiply(HOLDER_P);
+        // (a slow breath, so a ghost never reads as a solid: none with reduceMotion)
+        const breath = this.o.reduceMotion() ? 1 : 0.8 + 0.2 * Math.sin(this.t * 4);
+        (into.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = (p.ok ? 0.16 : 0.2) * breath;
+      });
+    }
+    if (this.tetherLine) {
+      if (s.tether) this.tetherLine.place(s.tether.from, s.tether.to);
+      else this.tetherLine.hide();
+    }
     const hw = s.handle ? this.handleWheels.get(s.handle) : undefined;
     if (hw) {
       this.handleGlow.matrixAutoUpdate = false;

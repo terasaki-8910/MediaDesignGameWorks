@@ -1,0 +1,69 @@
+name: review-shots
+
+# Pictures of the game for review, for a branch being worked on in a machine without a browser: the build is served and
+# tools/review/capture.cjs saves views of every part (software WebGL, as the e2e job). They are committed to the branch
+# claude/review-shots under <branch>/<commit>/, where they can be fetched with git. Nothing is deployed.
+on:
+  push:
+    branches: ['claude/polish-final-stage']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: review-shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      BASE_URL: http://127.0.0.1:4197/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - run: npx playwright install chromium
+      - run: npx playwright install-deps chromium
+      - run: npm run build
+      - name: Serve the build
+        run: |
+          npx vite preview --port 4197 --strictPort --host 127.0.0.1 > preview.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf "$BASE_URL" > /dev/null && exit 0; sleep 1; done
+          cat preview.log
+          exit 1
+      - name: Take the pictures
+        env:
+          REVIEW_OUT: ${{ runner.temp }}/review
+        run: node tools/review/capture.cjs
+      - name: Commit them to claude/review-shots
+        env:
+          REVIEW_OUT: ${{ runner.temp }}/review
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          short=$(git rev-parse --short HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898699+github-actions[bot]@users.noreply.github.com"
+          dir="$RUNNER_TEMP/shots-branch"
+          if git ls-remote --exit-code origin claude/review-shots > /dev/null; then
+            git clone --depth 1 --branch claude/review-shots "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$dir"
+          else
+            mkdir -p "$dir" && cd "$dir" && git init -b claude/review-shots && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd -
+          fi
+          mkdir -p "$dir/$BRANCH/$short"
+          cp -r "$REVIEW_OUT"/* "$dir/$BRANCH/$short/"
+          cd "$dir"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898699+github-actions[bot]@users.noreply.github.com" commit -m "review shots for $BRANCH at $short" || exit 0
+          git push origin claude/review-shots

@@ -7,6 +7,7 @@ import type { LevelDef } from '../types.ts';
 const LOADERS: Readonly<Record<string, () => Promise<LevelDef>>> = {
   playground: () => import('./playground.ts').then((m) => m.playground),
   area3: () => import('./area3.ts').then((m) => m.area3),
+  final: () => import('./final.ts').then((m) => m.final),
 };
 
 /** The ids of the open levels, in the order they were added. */

@@ -5,6 +5,8 @@
 // Then the real level, ?stage=area3 (the whole of area 3): it starts, the spire's handle is refused for want of keystones, the four are given
 // (`__open.give`, through the game's own handling), the handle turns the first flight down, and the crown fires the goal, the ending and the
 // clear screen with a row for each keystone and the cranes; the level's draw calls are reported at the spawn and at the crown too.
+// Last, the final area, ?stage=final: it starts, its seals are counted, the drawbridge's handle is offered, the street is a floor, the
+// draw calls stay within the budget at the spawn and on the street, and the crown ends the game with no way on.
 // The game is stepped by hand (`__open.halt` stops its own clock, `__open.simulate` steps it at 1/60 s), so every number is the same on
 // any machine; the pictures are drawn by the frame loop as it runs.
 // Needs a running build: `npm run build && npm run preview` (or set BASE_URL to a deployment).
@@ -359,12 +361,49 @@ assert.equal(rows3[0][0], '合計');
 assert.deepEqual(rows3.slice(1, 5).map((r) => r[0]).sort(), a3.objectives.filter((o) => o.kind === 'keystone').map((o) => o.label.ja).sort(), 'a row for each keystone, by its name');
 for (const r of rows3.slice(1, 5)) assert.match(r[1], /^\d+:\d\d\.\d$/, 'with the time it was collected');
 assert.deepEqual(rows3[5], ['折り鶴', '0 / 8'], 'and the cranes');
-assert.deepEqual(await buttons('.modal.show .actions .btn'), [['もう一度遊ぶ', true], ['タイトルへ', false]]);
+assert.deepEqual(await buttons('.modal.show .actions .btn'), [['最終区画へ進む', true], ['もう一度遊ぶ', false], ['タイトルへ', false]], 'the way on is the final area');
 await look('open-area3-clear');
+
+// ================= the final area: ?stage=final =================
+await page.goto(`${BASE}?stage=final&debug=1&q=low`, { waitUntil: 'load' });
+await ready();
+assert.equal(await text('.title h1'), '最終区画');
+await F(() => { window.__open.start(); window.__open.halt(true); });
+await page.waitForTimeout(1000);
+await sim(5);
+const fin = await F(() => window.__open.game.level);
+assert.equal(fin.id, 'final');
+assert.deepEqual([fin.objectives.filter((o) => o.kind === 'keystone').length, fin.goal.requires], [3, 3], 'three seals, a gate that asks for three');
+assert.match(await text('.status-bar'), /最終区画\s+印 0 \/ 3/, 'the seals are called 印');
+const callsF = await F(() => window.__open.drawCalls());
+await look('open-final-start');
+console.log(`open: final draw calls at the spawn: ${callsF} (budget ${MAX_CALLS})`);
+assert.ok(callsF > 0 && callsF <= MAX_CALLS, `${callsF} draw calls at the spawn`);
+// the drawbridge's handle: the fold preview is shown while it is in reach
+const hD = fin.handles.find((h) => h.id === 'h_d');
+const atD = [-8, -60, -37];
+await stand(atD, yawToward(atD, hD.at), 0.32, 0.6);
+assert.match(await F(() => window.__open.prompt()), /跳ね橋の把手/, 'the drawbridge handle is offered');
+await look('open-final-preview');
+// the street: walked among the city's buildings, with a hook in reach
+const atStreet = [-100, -96, -25];
+await stand(atStreet, Math.PI / 2, 0.1, 0.8);
+assert.equal((await player()).feet[1].toFixed(1), '-96.0', 'the street is a floor');
+const callsS = await F(() => window.__open.drawCalls());
+console.log(`open: final draw calls on the street: ${callsS} (budget ${MAX_CALLS})`);
+assert.ok(callsS > 0 && callsS <= MAX_CALLS, `${callsS} draw calls on the street`);
+await look('open-final-street');
+// the three seals given, the crown: the ending and the clear screen, with no way on
+await F(() => window.__open.give(['k_fold', 'k_thread', 'k_city']));
+await stand(fin.goal.at, 0, 0.32, 0.2);
+assert.equal(await F(() => window.__open.mode()), 'ending', 'the goal starts the ending');
+await sim(7);
+assert.equal(await text('.modal.show h2'), '最終区画 踏破');
+assert.deepEqual(await buttons('.modal.show .actions .btn'), [['もう一度遊ぶ', true], ['タイトルへ', false]], 'the last area leads nowhere');
 
 assert.deepEqual(errors, []);
 await browser.close();
-console.log(`e2e open: ok (${calls} draw calls at the playground's start view, ${calls3} at area 3's spawn and ${calls3c} at its crown; pictures in ${OUT})`);
+console.log(`e2e open: ok (${calls} draw calls at the playground's start view, ${calls3} at area 3's spawn and ${calls3c} at its crown, ${callsF} at the final area's spawn and ${callsS} on its street; pictures in ${OUT})`);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

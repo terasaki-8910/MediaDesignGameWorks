@@ -184,25 +184,26 @@ l = await live();
 if (l.swing) {
   assert.equal(l.threads.hand, true, 'a thread runs from the hand to the far ring');
   assert.equal(l.threads.preview, false, 'and the preview is put away');
-  assert.equal(l.swing.seconds, 0.45 + 0.06 * 4, 'a swing over four cells takes 0.45 s and 0.06 s a cell');
+  assert.ok(l.swing.seconds > 1 && l.swing.seconds < 1.6, `a swing over four cells takes a second and a bit: a pendulum, not a snap (${l.swing.seconds})`);
 }
 await until((c) => window.__fold.cell() === c && !window.__fold.live().swing, '-12,3,6', 'the swing to land');
 const took = (Date.now() - t0) / 1000;
 await atCentre('-12,3,6', 'landed on the far cell');
 assert.equal((await live()).threads.hand, false, 'the thread in the hand is gone');
 assert.deepEqual((await queued('swing')).map((e) => [e.from, e.to, e.chain]), [['-16,3,6', '-12,3,6', 0]], 'the swing is logged, with its chain index');
-console.log(`swing: four cells in the game's 0.69 s (${took.toFixed(2)} s of the machine's clock with the frames it drew)`);
+console.log(`swing: four cells (${took.toFixed(2)} s of the machine's clock with the frames it drew)`);
 await moment('swing-mid-arc', async () => {
   await teleport('-16,3,6');
   await F(() => window.__fold.setYaw(-Math.PI / 2 + 0.5)); // a little to the side, so the arc is seen across
   await settle(1.2);
   await page.keyboard.press('Space');
   await F(() => window.__fold.simulate(0.01));
-  await F(() => window.__fold.simulate(0.3)); // (about 40 % of the way)
+  await F(() => window.__fold.simulate(0.45)); // (about 40 % of the way: near the pendulum's low point)
 }, async () => {
   const s = (await live()).swing;
   assert.ok(s && s.k > 0.3 && s.k < 0.6, `mid-arc (${s?.k})`);
   assert.ok((await live()).pos[1] < 12 - 1, 'below the floor it left, where the pendulum dips');
+  assert.equal(s.phase, 'swing', 'on the thread');
 });
 await F(() => window.__fold.setYaw(-Math.PI / 2));
 await idle();
@@ -244,10 +245,10 @@ await moment('chain', async () => {
   await settle(1.2);
   await page.keyboard.press('Space');
   await F(() => window.__fold.simulate(0.01));
-  await F(() => window.__fold.simulate(0.45)); // (into the window: 65 % of 0.63 s)
+  await F(() => window.__fold.simulate(0.75)); // (into the window: about 70 % of the first swing)
   await page.keyboard.press('Space');
   await F(() => window.__fold.simulate(0.01));
-  await F(() => window.__fold.simulate(0.4)); // (the first swing ends, the second is under way)
+  await F(() => window.__fold.simulate(0.45)); // (the first swing touches down and hands over, the second is under way)
 }, async () => {
   const s = (await live()).swing;
   assert.ok(s && s.chain === 1 && s.to === '4,3,6', `the second swing of the chain is in the air (${JSON.stringify(s)})`);
@@ -460,9 +461,9 @@ await page.close();
   };
   const plain = await sway(null);
   const calm = await sway({ reduceMotion: true });
-  near(plain.seconds, 0.69, 1e-9, 'a swing over four cells');
-  near(calm.seconds, 0.3 + 0.04 * 4, 1e-9, 'and with reduceMotion');
-  assert.ok(calm.low > 12 - 1.6, `the arc is flatter with reduceMotion (lowest ${calm.low.toFixed(2)} m against the floor at 12; the plain dip is a third of 16 m)`);
+  assert.ok(plain.seconds > 1 && plain.seconds < 1.6, `a swing over four cells (${plain.seconds})`);
+  assert.ok(calm.seconds < plain.seconds * 1.1, `and no slower with reduceMotion (${calm.seconds})`);
+  assert.ok(calm.low > plain.low + 0.5 && calm.low > 12 - 1.6, `the arc is flatter with reduceMotion (lowest ${calm.low.toFixed(2)} m against ${plain.low.toFixed(2)}, the floor at 12)`);
   assert.ok(plain.sway > 0.05, `the camera sways in a swing (${plain.sway.toFixed(2)})`);
   assert.equal(calm.sway, 0, 'and not with reduceMotion');
 }
@@ -576,7 +577,8 @@ await page.close();
   await page.keyboard.press('Space');
   await stepUntil(() => !!window.__fold.live().swing, 'the swing to begin', 2);
   await still('timed-swing', async () => {
-    await F(() => window.__fold.simulate(0.3)); // (about 40 % of the way)
+    const secs = (await live()).swing.seconds;
+    await F((t) => window.__fold.simulate(t), secs * 0.4 - 0.05); // (about 40 % of the way)
     await lookAtFrom(74, 2, 12, 15); // (over the span between the two platforms, with the ferry's face in the picture)
     await F(() => window.__fold.simulate(0.05));
   }, async () => {

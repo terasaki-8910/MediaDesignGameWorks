@@ -17,8 +17,8 @@ import type { Quality } from './quality.ts';
  * Lights, haze and the haze floor now; the HDRI sky arrives later through the returned promise (the scene shows the
  * haze colour until then). The numbers are in look.ts.
  */
-export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: Quality) {
-  installHaze();
+export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: Quality, opts: { hazeLevel?: number } = {}) {
+  installHaze(opts.hazeLevel);
   scene.background = LOOK.hazeColor.clone();
   scene.fog = new THREE.FogExp2(LOOK.hazeColor, LOOK.hazeDistance);
   scene.add(hazeFloor());
@@ -45,6 +45,11 @@ export interface BackgroundOptions {
   buildings?: string | null;
   /** How much of the city is drawn (foldcity/detail.ts): the quality 'low' draws less. */
   detail?: CityDetail;
+  /**
+   * The lowest a camera of the play goes (world y), when it is below the play volume of plan.ts: the final level walks the city's own
+   * streets, and the fronts there keep their windows and their contrast as the ones beside the play volume do.
+   */
+  playFloor?: number;
 }
 
 /**
@@ -62,5 +67,5 @@ export function createBackground(theme: VisualTheme, opts: BackgroundOptions = {
   const freeze = loop ? null : parseFreeze(opts.morph ?? null);
   if (opts.morph && !freeze && !loop) console.warn(`cannot read ?morph=${opts.morph} (for example s1-s2:0.5: neighbouring sections, a fraction from 0 to 1)`);
   const pin = variant && (STRUCTURES as readonly string[]).includes(variant) ? (variant as StructureName) : undefined;
-  return new MorphCity(theme, { keepOut: opts.keepOut, pin, freeze, loop, debug: opts.debug === 'facing' ? 1 : opts.debug === 'range' ? 2 : opts.debug === 'dist' ? 3 : opts.debug === 'unit0' ? 4 : opts.debug === 'unit1' ? 5 : opts.debug === 'unit2' ? 6 : 0, noTrees: opts.debug === 'notrees', farWindows: opts.farWindows, oldBuildings: opts.buildings === 'old', detail: opts.detail, tune: parseTune(opts.tune ?? null) });
+  return new MorphCity(theme, { keepOut: opts.keepOut, pin, freeze, loop, debug: opts.debug === 'facing' ? 1 : opts.debug === 'range' ? 2 : opts.debug === 'dist' ? 3 : opts.debug === 'unit0' ? 4 : opts.debug === 'unit1' ? 5 : opts.debug === 'unit2' ? 6 : 0, noTrees: opts.debug === 'notrees', farWindows: opts.farWindows, oldBuildings: opts.buildings === 'old', detail: opts.detail, tune: parseTune(opts.tune ?? null), playFloor: opts.playFloor });
 }

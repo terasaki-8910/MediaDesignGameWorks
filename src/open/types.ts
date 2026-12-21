@@ -9,8 +9,11 @@ export interface L10n {
   en: string;
 }
 
-/** A hint for the renderer only: it never changes the physics. */
-export type Look = 'paving' | 'stone' | 'dark' | 'brass' | 'gilt';
+/**
+ * A hint for the renderer only: it never changes the physics. 'none' is not drawn at all: a box that stands for something the
+ * background city already draws (a building of the street, the ground under it), or a wall where the city curls up.
+ */
+export type Look = 'paving' | 'stone' | 'dark' | 'brass' | 'gilt' | 'none';
 
 /**
  * An axis-aligned box in world metres.
@@ -26,6 +29,11 @@ export interface BoxDef {
   group?: string;
   look?: Look;
   label?: L10n;
+  /**
+   * The box lies on the background city's own ground (the final level's paved streets): it needs no piers and keeps nothing of the city
+   * out, its top is a little darker than a deck's (GROUND_TONE) and it has no coping.
+   */
+  ground?: boolean;
 }
 
 /**
@@ -69,7 +77,10 @@ export interface HandleDef {
   label?: L10n;
 }
 
-/** A ring a thread can take. `face` = the outward horizontal normal of the surface it is mounted on. */
+/**
+ * A ring a thread can take. `face` = the outward horizontal normal of the surface it is mounted on. A 'hook' is a small bronze
+ * one on a building of the street (the final level's city), drawn plainly: there are hundreds of them.
+ */
 export interface AnchorDef {
   id: string;
   at: V3;
@@ -77,6 +88,20 @@ export interface AnchorDef {
   range?: number;
   face?: V3;
   requires?: number;
+  kind?: 'ring' | 'hook';
+}
+
+/**
+ * A tether of area 2 in the open world: a pad (`at`, the feet's point on it) with a ring, joined to the pad `to`. From the pad, the
+ * left button swings along the thread to the far pad exactly (src/game/swing.ts plans the path), without the free swing's aim.
+ * Both pads of a pair name each other.
+ */
+export interface TetherDef {
+  id: string;
+  at: V3;
+  ring: V3;
+  to: string;
+  label?: L10n;
 }
 
 export interface ObjectiveDef {
@@ -105,6 +130,19 @@ export interface LevelDef {
   anchors: AnchorDef[];
   objectives: ObjectiveDef[];
   goal: GoalDef;
+  /** The tethers of area 2 (the final level). */
+  tethers?: TetherDef[];
+  /** Show where a handle's group would go, before it turns (the final level: area 1's preview of a fold). */
+  foldPreview?: boolean;
+  /** What the keystones are called on screen (default 要石 / keystone). */
+  keystoneName?: L10n;
+  /** The ground of the background city can be walked on (the final level): no void under the level, no fall back. */
+  cityGround?: boolean;
+  /**
+   * A box whose bottom is at or under this height is a tower, drawn to the city's ground (render.ts, TALL_FROM: -20 m, for the levels over
+   * the haze). The final level stands 60 m lower: only what reaches its street is a tower, and its decks stand on piers.
+   */
+  tallFrom?: number;
 }
 
 // --- events (what `stepPlayer` and `OpenWorld.step` report) ---------------------------------------------------------
@@ -119,6 +157,8 @@ export type OpenEvent =
   | { type: 'swingEnd'; anchor: string; reason: 'release' | 'los' | 'blocked' | 'respawn' | 'mantle' | 'zip' }
   | { type: 'zipStart'; anchor: string }
   | { type: 'zipEnd'; anchor: string; how: 'mantle' | 'pop' | 'blocked' }
+  | { type: 'tetherStart'; from: string; to: string; seconds: number }
+  | { type: 'tetherEnd'; from: string; to: string }
   | { type: 'turnStart'; handle: string; group: string; dir: 1 | -1; ride: boolean }
   | { type: 'turnEnd'; group: string }
   | { type: 'refused'; handle: string; group: string; reason: RefusalReason; blockedBy: string[] }

@@ -26,6 +26,8 @@ export interface FollowRange {
 
 /** The lens of the follow camera: what Engine.resize sets (62 degrees; 72 in a tall frame). The diorama's narrow lens eases to and from this. */
 const FOLLOW_FOV = { wide: 62, tall: 72 };
+/** v0.7: how many degrees the follow camera widens at a swing's fastest. */
+export const SPEED_FOV = 9;
 /** How long the camera takes into the diorama and back out of it, in seconds (a cut under reduceMotion). */
 export const DIORAMA_MOVE = { in: 1.2, out: 1.0 };
 /** The nearest thing drawn in the diorama: everything is 60 m away or more, and a far near plane keeps the depth buffer fine. */
@@ -61,6 +63,9 @@ export class CameraRig {
   /** v0.5: how much of a swing's sway the follow camera has (0 to 1: it trails the player more loosely and stands a little back), and how much it is asked for. */
   private sway = 0;
   swayWanted = 0;
+  /** v0.7: how fast a swing is going, 0 (walking pace) to 1 (its fastest): the follow camera widens and stands back a little with it. */
+  speedKick = 0;
+  private kick = 0;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly colliders: () => THREE.Object3D[];
   private readonly range: FollowRange | null;
@@ -154,6 +159,9 @@ export class CameraRig {
     }
     this.blend = Math.max(0, this.blend - dt / 0.9);
     this.sway += ((s.reduceMotion ? 0 : this.swayWanted) - this.sway) * (1 - Math.exp(-dt * 7)); // (none with reduceMotion)
+    // the speed of a swing widens the view (fast in, slower out, so the bottom of the swing reads as the rush): none with reduceMotion
+    const kickTo = s.reduceMotion ? 0 : THREE.MathUtils.clamp(this.speedKick, 0, 1);
+    this.kick += (kickTo - this.kick) * (1 - Math.exp(-dt * (kickTo > this.kick ? 9 : 3)));
     let desiredPos: THREE.Vector3;
     let desiredLook: THREE.Vector3;
     let desiredFov = portrait ? FOLLOW_FOV.tall : FOLLOW_FOV.wide;
@@ -195,7 +203,8 @@ export class CameraRig {
         Math.sin(this.pitch),
         Math.cos(this.yaw) * Math.cos(this.pitch),
       );
-      let dist = s.distance * (portrait ? 1.15 : 1) * (1 + 0.12 * this.sway) * (up ? 1 - (1 - this.range!.lookUp!.shorten) * up : 1);
+      desiredFov += SPEED_FOV * this.kick;
+      let dist = s.distance * (portrait ? 1.15 : 1) * (1 + 0.12 * this.sway + 0.1 * this.kick) * (up ? 1 - (1 - this.range!.lookUp!.shorten) * up : 1);
       this.ray.set(target, off);
       this.ray.far = dist;
       const hit = this.ray.intersectObjects(this.colliders(), false)[0];
