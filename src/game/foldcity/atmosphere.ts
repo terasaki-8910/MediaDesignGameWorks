@@ -52,6 +52,12 @@ export interface AtmosphereParams {
   aerialScale?: number;
   aerialPower?: number;
   /**
+   * The aerial veil leaves the darks: it is whole on a face whose luminance (linear, before the haze) is `aerialDark` or more and
+   * falls to nothing at a tenth of it. Even the gentle veil lifted the frame's darkest 5 % by 2 to 3 L* in the play shots, where
+   * tone.py's T3 has under 1 L* of room; lit roofs and walls, which carry the sense of depth, take it whole. 0 = no such keep.
+   */
+  aerialDark?: number;
+  /**
    * The floor of the city's darks, as a luminance (linear, scene units): a face darker than this is drawn towards the haze
    * colour at this luminance, and one above it is left as it is (lum' = (lum^knee + toe^knee)^(1/knee), a sharp knee). The tone
    * mapping (Khronos Neutral) squares what lies under 0.08, so 0.078 here is L* 23 on screen and 0.095 is L* 28: deep
@@ -214,7 +220,7 @@ export const TEX_LAYERS = 8;
 export const TEX_NAMES = ['limestone', 'facade', 'slate', 'zinc', 'glazing', 'facade_b', 'render', 'grand'] as const;
 
 /** The keys `?bgtune=` may set (a debug parameter: `?bgtune=skyShade:1.8,calm:0.3`). */
-export const TUNABLE = ['density', 'power', 'tail', 'tailPower', 'strength', 'gain', 'saturation', 'lift', 'base', 'sink', 'aerial', 'aerialScale', 'aerialPower', 'toe', 'knee', 'winNear', 'winFar', 'winKeep', 'calm', 'calmTone', 'calmNear', 'calmFar', 'slab', 'cars', 'traffic', 'garden', 'joint', 'setts', 'band', 'own', 'grain', 'canyonPave', 'topLo', 'pave', 'ground', 'shadow', 'skyLo', 'skyUp', 'skyShade', 'skySun', 'occ', 'occShade', 'occTop', 'downLift', 'canyon', 'calmBase', 'untoe', 'chroma', 'skyHaze', 'skyHazeFar', 'skyWin', 'skyWinFar', 'winBase', 'rowBand', 'rowEven', 'texLow', 'texFine', 'texFineTop', 'texWin', 'texWinFar', 'texDirtBase', 'texDirt', 'texTone', 'texRoofTone', 'texRoofNear', 'texShade', 'texBand', 'texDirtOwn', 'texDark', 'texDarkShade', 'texToneShade'] as const;
+export const TUNABLE = ['density', 'power', 'tail', 'tailPower', 'strength', 'gain', 'saturation', 'lift', 'base', 'sink', 'aerial', 'aerialScale', 'aerialPower', 'aerialDark', 'toe', 'knee', 'winNear', 'winFar', 'winKeep', 'calm', 'calmTone', 'calmNear', 'calmFar', 'slab', 'cars', 'traffic', 'garden', 'joint', 'setts', 'band', 'own', 'grain', 'canyonPave', 'topLo', 'pave', 'ground', 'shadow', 'skyLo', 'skyUp', 'skyShade', 'skySun', 'occ', 'occShade', 'occTop', 'downLift', 'canyon', 'calmBase', 'untoe', 'chroma', 'skyHaze', 'skyHazeFar', 'skyWin', 'skyWinFar', 'winBase', 'rowBand', 'rowEven', 'texLow', 'texFine', 'texFineTop', 'texWin', 'texWinFar', 'texDirtBase', 'texDirt', 'texTone', 'texRoofTone', 'texRoofNear', 'texShade', 'texBand', 'texDirtOwn', 'texDark', 'texDarkShade', 'texToneShade'] as const;
 
 /** `?bgtune=key:value,...` as overrides of the city's atmosphere; unknown keys and bad numbers are left out with a warning. */
 export function parseTune(text: string | null): Partial<AtmosphereParams> {
@@ -306,7 +312,7 @@ export function atmosphereUniforms(p: AtmosphereParams): AtmosphereUniforms {
     uBgPlayMin: { value: PLAY.min.clone() },
     uBgPlayMax: { value: PLAY.max.clone() },
     uBgSink: { value: p.sink },
-    uBgAerial: { value: new THREE.Vector3(p.aerial ?? 0, p.aerialScale ?? 300, p.aerialPower ?? 1) },
+    uBgAerial: { value: new THREE.Vector4(p.aerial ?? 0, p.aerialScale ?? 300, p.aerialPower ?? 1, p.aerialDark ?? 0) },
     uBgBase: { value: p.base ?? 0 },
     uBgHaze: { value: LOOK.hazeColor.clone() },
     uBgHazeSun: { value: LOOK.hazeSunColor.clone() },
@@ -360,7 +366,7 @@ uniform vec2 uBgSkyWin;
 uniform float uBgWinBase;
 uniform float uBgCalmTone;
 uniform float uBgSink;
-uniform vec3 uBgAerial;
+uniform vec4 uBgAerial;
 uniform float uBgBase;
 uniform vec3 uBgHaze;
 uniform vec3 uBgHazeSun;
@@ -444,7 +450,8 @@ vec3 bgAtmosphere( vec3 col ) {
 	float thin = mix( bgThin, 1.0, smoothstep( 220.0, 380.0, len ) );
 	float f = ( 1.0 - exp( - tau * thin ) ) * uBgStrength;
 	// the aerial perspective: a thin veil from the camera out, over the deep haze
-	f = 1.0 - ( 1.0 - f ) * ( 1.0 - uBgAerial.x * ( 1.0 - exp( - pow( len / uBgAerial.y, uBgAerial.z ) ) ) );
+	float bgKeep = uBgAerial.w > 0.0 ? smoothstep( 0.1 * uBgAerial.w, uBgAerial.w, dot( col, vec3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+	f = 1.0 - ( 1.0 - f ) * ( 1.0 - uBgAerial.x * bgKeep * ( 1.0 - exp( - pow( len / uBgAerial.y, uBgAerial.z ) ) ) );
 	f = max( f, ( 1.0 - smoothstep( -110.0, -30.0, vBgWorld.y ) ) * uBgSink * smoothstep( 20.0, 120.0, len ) );
 	// the far skyline stands in a haze of its own: layer behind layer, each paler, none gone (bgSkyline = 1 nearest to 2 furthest)
 	// (and all of them lose their feet in it; uBgSkyShow takes them away as the canyon closes)
