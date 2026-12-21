@@ -154,7 +154,7 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
 
   // the measures' shots: area 1's ten (with the character's two), as tools/tone.py and tools/walls.py read them
   if (ONLY.has('tone')) {
-    const tunes = (process.env.REVIEW_TUNES ?? 'a:aerial:0.35,b:aerialDark:0.2').split(',').filter(Boolean).map((t) => {
+    const tunes = (process.env.REVIEW_TUNES ?? 'a:aerialDark:0.2').split(',').filter(Boolean).map((t) => {
       const [name, ...kv] = t.split(':');
       return [`tune-${name}`, `&bgtune=${kv.join(':').replace(/;/g, ',')}`];
     });

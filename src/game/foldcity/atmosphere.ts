@@ -54,7 +54,7 @@ export interface AtmosphereParams {
   /**
    * The aerial veil leaves the darks: it is whole on a face whose luminance (linear, before the haze) is `aerialDark` or more and
    * falls to nothing at a tenth of it. Even the gentle veil lifted the frame's darkest 5 % by 2 to 3 L* in the play shots, where
-   * tone.py's T3 has under 1 L* of room; lit roofs and walls, which carry the sense of depth, take it whole. 0 = no such keep.
+   * tone.py's T3 has under 1 L* of room (0.12 and 0.2 still took it all); lit roofs and walls, which carry the sense of depth, take it whole. 0 = no such keep.
    */
   aerialDark?: number;
   /**
