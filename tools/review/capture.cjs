@@ -117,11 +117,12 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
   }
 
   // the open runtime: the start, and the views the level itself lists for review (its overview pose looks from outside the folded city)
-  for (const [part, stage] of [['area3', 'area3'], ['final', 'final']]) {
-    if (!ONLY.has(part)) continue;
+  const extraOpen = (process.env.REVIEW_OPEN_EXTRA ?? '').split(',').filter(Boolean).map((t) => [`final-${t.split('=')[0]}`, 'final', `&${t.replace(/;/g, ',')}`]);
+  for (const [part, stage, extra = ''] of [['area3', 'area3'], ['final', 'final'], ...extraOpen]) {
+    if (!ONLY.has(part) && !(part.startsWith('final-') && ONLY.has('final'))) continue;
     const page = await fresh();
     try {
-      await page.goto(`${BASE}?stage=${stage}&debug=1&q=high`, { waitUntil: 'load' });
+      await page.goto(`${BASE}?stage=${stage}&debug=1${extra.includes('q=') ? '' : '&q=high'}${extra}`, { waitUntil: 'load' });
       const known = await page.waitForFunction(() => !!window.__open && window.__open.ready(), null, { timeout: 180000 }).then(() => true, () => false);
       if (!known) {
         console.log(`  ${part}: the level did not load`);
@@ -138,6 +139,11 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
       };
       await settle();
       await save(page, `${part}-start`);
+      if (process.env.REVIEW_START_AGAIN) {
+        await page.evaluate(() => window.__open.simulate(1));
+        await settle();
+        await save(page, `${part}-start-again`);
+      }
       const views = await page.evaluate(() => (window.__open.reviewViews ? window.__open.reviewViews() : []));
       for (const v of views) {
         if (v.player) await page.evaluate((x) => { window.__open.view(null); window.__open.teleport(x.player); window.__open.setYaw(x.yaw ?? 0); window.__open.setPitch(x.pitch ?? 0.3); }, v);

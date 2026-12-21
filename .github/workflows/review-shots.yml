@@ -46,6 +46,9 @@ jobs:
       - name: Take the pictures
         env:
           REVIEW_OUT: ${{ runner.temp }}/review
+          REVIEW_ONLY: final
+          REVIEW_START_AGAIN: '1'
+          REVIEW_OPEN_EXTRA: 'bgtune=aerial:0,q=low'
         run: node tools/review/capture.cjs
       - name: Commit them to claude/review-shots
         env:
