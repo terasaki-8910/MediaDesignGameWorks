@@ -154,7 +154,11 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
 
   // the measures' shots: area 1's ten (with the character's two), as tools/tone.py and tools/walls.py read them
   if (ONLY.has('tone')) {
-    for (const [dir, extra] of [['now', ''], ['before', '&bgtune=sink:0.12,aerial:0'], ['facing', '&bgdebug=facing']]) {
+    const tunes = (process.env.REVIEW_TUNES ?? 'a:aerial:0.3;aerialScale:420,b:aerial:0.15;aerialScale:380').split(',').filter(Boolean).map((t) => {
+      const [name, ...kv] = t.split(':');
+      return [`tune-${name}`, `&bgtune=${kv.join(':').replace(/;/g, ',')}`];
+    });
+    for (const [dir, extra] of [['now', ''], ['before', '&bgtune=sink:0.12,aerial:0'], ...tunes, ['facing', '&bgdebug=facing']]) {
       const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
       page.setDefaultTimeout(240000);
       try {
