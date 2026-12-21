@@ -24,6 +24,8 @@ export class OpenControls {
   private readonly held: Record<Button, boolean> = { left: false, right: false };
   /** The right button went down since the last step (a press, not a hold). */
   private rightHit = false;
+  /** The left button went down since the last step: on a tether's pad, a press swings along its thread. */
+  private leftHit = false;
 
   readonly input: Input;
 
@@ -44,6 +46,7 @@ export class OpenControls {
   /** Hold or let go of a mouse button (the listeners above, and the debug hook). A press of the right button is one zip. */
   setButton(button: Button, down: boolean): void {
     if (down && button === 'right' && !this.held.right) this.rightHit = true;
+    if (down && button === 'left' && !this.held.left) this.leftHit = true;
     this.held[button] = down;
   }
 
@@ -60,8 +63,11 @@ export class OpenControls {
     return pickAnchor(world, chest, cam.pos, cam.forward);
   }
 
-  /** The input of one step. `aimed` is `aim()`'s answer for this step. Reading it does not consume the presses: `endStep` does. */
-  read(cam: CameraPose, aimed: string | null): PlayerInput {
+  /**
+   * The input of one step. `aimed` is `aim()`'s answer for this step; `tether`, the tether whose pad the player stands at and whose
+   * thread the camera faces (the left button then swings along it, not on a ring). Reading it does not consume the presses: `endStep` does.
+   */
+  read(cam: CameraPose, aimed: string | null, tether: string | null = null): PlayerInput {
     const k = this.input;
     const fwd = (k.down('KeyW') || k.down('ArrowUp') ? 1 : 0) - (k.down('KeyS') || k.down('ArrowDown') ? 1 : 0);
     const right = (k.down('KeyD') || k.down('ArrowRight') ? 1 : 0) - (k.down('KeyA') || k.down('ArrowLeft') ? 1 : 0);
@@ -79,8 +85,10 @@ export class OpenControls {
       sprint: k.down('ShiftLeft') || k.down('ShiftRight'),
       jumpHeld: k.down('Space'),
       jumpPressed: k.hit('Space'),
-      swingHeld: this.held.left,
-      swingTarget: this.held.left ? aimed : null,
+      swingHeld: this.held.left && !tether,
+      swingTarget: this.held.left && !tether ? aimed : null,
+      tetherPressed: this.leftHit && !!tether,
+      tetherFrom: tether,
       zipPressed: this.rightHit || k.hit('KeyF'),
       zipTarget: aimed,
       turn: q === e ? 0 : q ? -1 : 1,
@@ -91,6 +99,7 @@ export class OpenControls {
   /** The step is over: the presses (this class's, and the Input's) are spent. */
   endStep(): void {
     this.rightHit = false;
+    this.leftHit = false;
     this.input.endFrame();
   }
 }

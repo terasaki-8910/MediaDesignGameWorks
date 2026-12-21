@@ -577,7 +577,8 @@ await page.close();
   await page.keyboard.press('Space');
   await stepUntil(() => !!window.__fold.live().swing, 'the swing to begin', 2);
   await still('timed-swing', async () => {
-    await F(() => window.__fold.simulate(0.3)); // (about 40 % of the way)
+    const secs = (await live()).swing.seconds;
+    await F((t) => window.__fold.simulate(t), secs * 0.4 - 0.05); // (about 40 % of the way)
     await lookAtFrom(74, 2, 12, 15); // (over the span between the two platforms, with the ferry's face in the picture)
     await F(() => window.__fold.simulate(0.05));
   }, async () => {

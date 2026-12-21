@@ -23,7 +23,8 @@
 // - A thread attaches whenever the button is held, a target is valid and nothing is attached: not only on the press.
 // - With no input in the air the body brakes at 18 m/s^2 down to the top speed (above it, only the 2 m/s^2 decay).
 // - The goal and the objectives are measured from the centre of the body (feet + 0.9 m).
-import type { OpenEvent, V3 } from './types.ts';
+import { planSwing, pathAt, type SwingPath } from '../game/swing.ts';
+import type { OpenEvent, TetherDef, V3 } from './types.ts';
 import type { CollisionBox, OpenWorld, TurnPlan } from './world.ts';
 import { RING_EXEMPT, SWING_RANGE, TURN_REACH, TURN_SAMPLE_DEG, TURN_SHRINK, turnSamples } from './world.ts';
 import {
@@ -118,6 +119,11 @@ export const ZIP_LEDGE_ABOVE = 1.6;
 
 export const OBJECTIVE_RADIUS = 1.3;
 
+/** A tether's pad: the feet within this of its point (horizontally), on the ground, can swing along its thread. */
+export const TETHER_PAD = 1.6;
+/** ...and the pad's floor within this of the feet, up or down. */
+export const TETHER_PAD_UP = 0.6;
+
 /** Overlap tolerances. */
 const LATERAL_EPS = 1e-6;
 const IGNORE_PENETRATION = 1e-3;
@@ -138,13 +144,26 @@ export interface PlayerInput {
   /** A one-step request: the runtime sends it on the key press. */
   turn: -1 | 0 | 1;
   returnPressed: boolean;
+  /** The press that swings along a tether's thread (the left button, on a pad), and the pad it leaves from. */
+  tetherPressed?: boolean;
+  tetherFrom?: string | null;
 }
 
 export function idleInput(): PlayerInput {
   return { move: [0, 0], sprint: false, jumpHeld: false, jumpPressed: false, swingHeld: false, swingTarget: null, zipPressed: false, zipTarget: null, turn: 0, returnPressed: false };
 }
 
-export type PlayerMode = 'move' | 'mantle' | 'swing' | 'zip' | 'ride' | 'hold' | 'respawn';
+export type PlayerMode = 'move' | 'mantle' | 'swing' | 'zip' | 'ride' | 'hold' | 'respawn' | 'tether';
+
+/** A swing along a tether's thread: its planned path (src/game/swing.ts) from the feet to the far pad, and the time along it. */
+interface TetherState {
+  from: string;
+  to: string;
+  a: V3;
+  b: V3;
+  path: SwingPath;
+  t: number;
+}
 
 interface MantleState {
   from: V3;
@@ -197,6 +216,7 @@ export class PlayerState {
   losT = 0;
   swingLatch = false;
   zip: ZipState | null = null;
+  tether: TetherState | null = null;
   mantle: MantleState | null = null;
   ride: RideState | null = null;
   respawnT = 0;
@@ -731,22 +751,23 @@ function updateZip(world: OpenWorld, p: PlayerState, dt: number, ev: OpenEvent[]
 
 // --- turn (handles) -------------------------------------------------------------------------------------------------
 
-function tryTurn(world: OpenWorld, p: PlayerState, dir: 1 | -1, ev: OpenEvent[]): boolean {
+/** Whether a turn of the handle in reach would go now, and if not why: what `tryTurn` does, without doing it (the fold preview asks). */
+export type TurnCheck =
+  | { ok: true; handle: string; group: string; plan: TurnPlan; standing: boolean }
+  | { ok: false; handle: string; group: string; reason: 'player' | 'blocked' | 'end' | 'locked'; blockedBy: string[]; plan: TurnPlan | null };
+
+export function checkTurn(world: OpenWorld, p: PlayerState, dir: 1 | -1): TurnCheck | null {
   const cands = world.handlesInReach(p.chest()).filter((c) => c.visible);
-  if (cands.length === 0) return false;
+  if (cands.length === 0) return null;
   const pick = cands.find((c) => c.unlocked);
-  const refuse = (h: string, g: string, reason: 'player' | 'blocked' | 'end' | 'locked', blockedBy: string[]): false => {
-    ev.push({ type: 'refused', handle: h, group: g, reason, blockedBy });
-    return false;
-  };
-  if (!pick) return refuse(cands[0].def.id, cands[0].def.controls, 'locked', []);
+  if (!pick) return { ok: false, handle: cands[0].def.id, group: cands[0].def.controls, reason: 'locked', blockedBy: [], plan: null };
   const h = pick.def;
   const gdef = world.groupDef(h.controls);
-  if (!gdef || gdef.kind !== 'turn' || world.isTurning(gdef.id)) return false;
+  if (!gdef || gdef.kind !== 'turn' || world.isTurning(gdef.id)) return null;
   const plan: TurnPlan | null = world.planTurn(gdef.id, dir);
-  if (!plan) return refuse(h.id, gdef.id, 'end', []);
+  if (!plan) return { ok: false, handle: h.id, group: gdef.id, reason: 'end', blockedBy: [], plan: null };
   const blocked = world.sweepBlockers(plan);
-  if (blocked.length > 0) return refuse(h.id, gdef.id, 'blocked', blocked);
+  if (blocked.length > 0) return { ok: false, handle: h.id, group: gdef.id, reason: 'blocked', blockedBy: blocked, plan };
 
   const defs = world.groupBoxIds(gdef.id).map((id) => world.boxDef(id)!);
   const samples = turnSamples(gdef, defs, plan);
@@ -760,7 +781,7 @@ function tryTurn(world: OpenWorld, p: PlayerState, dir: 1 | -1, ev: OpenEvent[])
         const sb = shrinkBox({ min: mb.min, max: mb.max }, shrinkBy);
         if (overlaps(pb.min, pb.max, sb.min, sb.max, 0)) hits.add(mb.id);
       }
-    if (hits.size > 0) return refuse(h.id, gdef.id, 'player', [...hits]);
+    if (hits.size > 0) return { ok: false, handle: h.id, group: gdef.id, reason: 'player', blockedBy: [...hits], plan };
   } else {
     const hits = new Set<string>();
     const last = samples.length - 1;
@@ -774,8 +795,22 @@ function tryTurn(world: OpenWorld, p: PlayerState, dir: 1 | -1, ev: OpenEvent[])
       }
       if (k === last) for (const mb of s.boxes) if (overlaps(pb.min, pb.max, mb.min, mb.max, 0)) hits.add(mb.id);
     }
-    if (hits.size > 0) return refuse(h.id, gdef.id, 'player', [...hits]);
+    if (hits.size > 0) return { ok: false, handle: h.id, group: gdef.id, reason: 'player', blockedBy: [...hits], plan };
   }
+  return { ok: true, handle: h.id, group: gdef.id, plan, standing };
+}
+
+function tryTurn(world: OpenWorld, p: PlayerState, dir: 1 | -1, ev: OpenEvent[]): boolean {
+  const c = checkTurn(world, p, dir);
+  if (!c) return false;
+  if (!c.ok) {
+    ev.push({ type: 'refused', handle: c.handle, group: c.group, reason: c.reason, blockedBy: c.blockedBy });
+    return false;
+  }
+  const { plan, standing } = c;
+  const gdef = world.groupDef(c.group);
+  if (!gdef || gdef.kind !== 'turn') return false;
+  const h = { id: c.handle };
   world.beginTurn(plan);
   p.ride = { group: gdef.id, box: standing ? p.groundBox : null, feet0: copy3(p.feet), yaw0: p.yaw, pivot: copy3(gdef.pivot), axis: gdef.axis, quarters: plan.quarters };
   p.mode = standing ? 'ride' : 'hold';
@@ -817,6 +852,7 @@ function updateHold(world: OpenWorld, p: PlayerState): void {
 function beginRespawn(p: PlayerState, reason: 'fall' | 'crush' | 'manual', ev: OpenEvent[]): void {
   if (p.mode === 'swing') endSwing(p, 'respawn', ev);
   if (p.mode === 'zip') endZip(p, 'blocked', ev);
+  p.tether = null;
   p.mode = 'respawn';
   p.respawnT = RESPAWN_TIME;
   p.anchor = null;
@@ -861,10 +897,78 @@ function updateLastSafe(world: OpenWorld, p: PlayerState, dt: number): void {
   p.sinceSafe = 0;
 }
 
+// --- tether (area 2's thread, in the open world) ------------------------------------------------------------------------
+
+/** Are the feet at a tether's pad (within TETHER_PAD of its point, its floor within TETHER_PAD_UP)? */
+export function onPad(t: TetherDef, feet: readonly number[]): boolean {
+  return Math.hypot(t.at[0] - feet[0], t.at[2] - feet[2]) <= TETHER_PAD && Math.abs(t.at[1] - feet[1]) <= TETHER_PAD_UP;
+}
+
+/** The tethers whose pads the feet stand at (a pad may hold several threads, each its own tether). */
+export function tethersAt(world: OpenWorld, feet: readonly number[]): TetherDef[] {
+  return (world.level.tethers ?? []).filter((t) => onPad(t, feet));
+}
+
+/** The pad a tether's thread leads to. */
+export function tetherPartner(world: OpenWorld, t: TetherDef): TetherDef | null {
+  return world.level.tethers?.find((x) => x.id === t.to) ?? null;
+}
+
+/** How far from its point a pad's edge is, along its pair (the pads are 4 m across): where the swing leaves the floor. */
+export const TETHER_EDGE = 2;
+
+/** Set out along the thread of the tether `fromId` (the player stands at its pad, on the ground): the path is planned now. */
+function startTether(world: OpenWorld, p: PlayerState, fromId: string, ev: OpenEvent[]): boolean {
+  if (p.mode !== 'move' || !p.grounded) return false;
+  const from = world.level.tethers?.find((t) => t.id === fromId);
+  if (!from || !onPad(from, p.feet)) return false;
+  const to = tetherPartner(world, from);
+  if (!to) return false;
+  const a: V3 = copy3(p.feet);
+  const b: V3 = copy3(to.at);
+  const run = Math.hypot(b[0] - from.at[0], b[2] - from.at[2]) || 1;
+  const along = ((a[0] - from.at[0]) * (b[0] - from.at[0]) + (a[2] - from.at[2]) * (b[2] - from.at[2])) / run;
+  const path = planSwing(a, b, { leave: Math.max(0.1, TETHER_EDGE - along), arrive: TETHER_EDGE });
+  p.tether = { from: from.id, to: to.id, a, b, path, t: 0 };
+  p.mode = 'tether';
+  p.swingLatch = true; // (the button that started it is still held on the far pad: it takes no ring until it is let go)
+  p.grounded = false;
+  p.groundBox = null;
+  p.jumping = false;
+  p.yaw = Math.atan2(-(b[0] - a[0]), -(b[2] - a[2]));
+  ev.push({ type: 'tetherStart', from: from.id, to: to.id, seconds: path.seconds });
+  return true;
+}
+
+/** Along a tether's path: where the plan says, ignoring the boxes (the level keeps the way clear); on the far pad at the end. */
+function updateTether(p: PlayerState, dt: number, ev: OpenEvent[]): void {
+  const t = p.tether!;
+  t.t += dt;
+  const s = pathAt(t.path, t.t);
+  const f = s.s / t.path.run;
+  const done = t.t >= t.path.seconds;
+  const next: V3 = done ? copy3(t.b) : [t.a[0] + (t.b[0] - t.a[0]) * f, s.y, t.a[2] + (t.b[2] - t.a[2]) * f];
+  p.vel = done ? [0, -0.5, 0] : scale3(sub3(next, p.feet), 1 / Math.max(dt, 1e-6));
+  p.feet = next;
+  if (done) {
+    ev.push({ type: 'tetherEnd', from: t.from, to: t.to });
+    p.tether = null;
+    p.mode = 'move';
+    p.lastSafe = copy3(t.b);
+    p.sinceSafe = 0;
+  }
+}
+
 // --- the step -------------------------------------------------------------------------------------------------------
 
 function updateFree(world: OpenWorld, p: PlayerState, input: PlayerInput, dt: number, ev: OpenEvent[]): void {
   const mv = moveInput(input.move);
+
+  // a tether's thread: from its pad, the press swings along it to the far pad
+  if (input.tetherPressed && input.tetherFrom && startTether(world, p, input.tetherFrom, ev)) {
+    updateTether(p, dt, ev);
+    return;
+  }
 
   // zip: takes over at once
   if (input.zipPressed && input.zipTarget !== null && startZip(world, p, input.zipTarget, ev)) {
@@ -983,13 +1087,17 @@ export function stepPlayer(world: OpenWorld, p: PlayerState, input: PlayerInput,
     case 'zip':
       updateZip(world, p, dt, ev);
       break;
+    case 'tether':
+      updateTether(p, dt, ev);
+      break;
     default:
       updateFree(world, p, input, dt, ev);
   }
 
   // (read through a function: TypeScript would otherwise keep the narrowing from the respawn test above)
   const modeNow = (): PlayerMode => p.mode;
-  if (modeNow() !== 'ride' && modeNow() !== 'respawn' && resolveOverlaps(world, p)) beginRespawn(p, 'crush', ev);
+  // (a tether's path is the plan's, and the level keeps it clear: tests/open/final.test.ts sweeps every one)
+  if (modeNow() !== 'ride' && modeNow() !== 'respawn' && modeNow() !== 'tether' && resolveOverlaps(world, p)) beginRespawn(p, 'crush', ev);
   if (modeNow() !== 'respawn' && (p.feet[1] < world.level.killY || !finite3(p.feet))) {
     if (!finite3(p.feet)) p.feet = copy3(p.lastSafe);
     beginRespawn(p, 'fall', ev);

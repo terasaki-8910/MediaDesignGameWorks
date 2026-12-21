@@ -111,6 +111,8 @@ export interface MorphCityOptions {
   oldBuildings?: boolean;
   /** How much of the city is drawn (detail.ts); the quality 'low' draws less. It can be lowered while the game runs (setDetail). */
   detail?: CityDetail;
+  /** The lowest a camera of the play goes, when below the play volume (backdrop.ts, `playFloor`). */
+  playFloor?: number;
 }
 
 /**
@@ -318,6 +320,7 @@ export class MorphCity implements Background {
     lap('assets');
     const atm = atmosphereUniforms({ ...ATMOSPHERE, ...this.opts.tune });
     this.atm = atm;
+    if (this.opts.playFloor !== undefined) (atm.uBgPlayMin.value as THREE.Vector3).y = Math.min((atm.uBgPlayMin.value as THREE.Vector3).y, this.opts.playFloor);
     if (this.opts.debug) atm.uBgDebug.value = this.opts.debug;
     if (this.opts.farWindows) {
       const win = atm.uBgWin.value as THREE.Vector4;

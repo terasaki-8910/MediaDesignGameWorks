@@ -14,6 +14,7 @@ export const AREAS: readonly Area[] = [
   { id: 'area1', name: '第一区画', sub: '建築を折り直して道を作る' },
   { id: 'proto', name: '第二区画', sub: '糸と時計仕掛け' },
   { id: 'area3', name: '第三区画', sub: '折り畳まれた街を自由に登る' },
+  { id: 'final', name: '最終区画', sub: '三つの印を集め、街の底から塔の頂へ' },
 ];
 
 /**
@@ -21,7 +22,7 @@ export const AREAS: readonly Area[] = [
  * available for the way on from the area before them: the clear screen of the second area offers the third, and the title offers
  * to continue in it once the second is cleared.
  */
-export const RUNTIME_STAGES: readonly string[] = ['area3'];
+export const RUNTIME_STAGES: readonly string[] = ['area3', 'final'];
 
 export const PROGRESS_KEY = 'fold-city:progress';
 

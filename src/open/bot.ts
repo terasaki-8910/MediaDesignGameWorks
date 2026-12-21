@@ -20,6 +20,8 @@ export type RouteStep =
   | { kind: 'swing'; anchor: string; toward: V3; release: (world: OpenWorld, player: PlayerState) => boolean; steer?: number; sprint?: boolean; timeout?: number }
   /** Zip to a ring; done when grounded after the zip. */
   | { kind: 'zip'; anchor: string; timeout?: number }
+  /** From a tether's pad, swing along its thread; done when grounded on the far pad. */
+  | { kind: 'tether'; from: string; timeout?: number }
   | { kind: 'wait'; seconds: number }
   /** An objective must be collected by now. */
   | { kind: 'expect'; objective: string };
@@ -218,6 +220,32 @@ function makeRunner(step: RouteStep): Runner {
           if (pressed && !started) return `the zip did not start: ${w.anchorReach(p.chest(), step.anchor).reason}`;
           if (ended && p.grounded && p.mode === 'move') return 'done';
           return ++ticks.n > limit ? 'zip timed out' : null;
+        },
+      };
+    }
+    case 'tether': {
+      const limit = (step.timeout ?? 10) / DT;
+      let started = false;
+      let ended = false;
+      let pressed = false;
+      return {
+        input: () => {
+          const input = idleInput();
+          if (!pressed) {
+            pressed = true;
+            input.tetherPressed = true;
+            input.tetherFrom = step.from;
+          }
+          return input;
+        },
+        after: (_w, p, ev) => {
+          for (const e of ev) {
+            if (e.type === 'tetherStart') started = true;
+            if (e.type === 'tetherEnd') ended = true;
+          }
+          if (pressed && !started) return `the tether ${step.from} did not start (mode ${p.mode}, grounded ${p.grounded}, feet ${p.feet.map((x) => x.toFixed(2)).join(',')})`;
+          if (ended && p.grounded && p.mode === 'move') return 'done';
+          return ++ticks.n > limit ? 'tether timed out' : null;
         },
       };
     }
