@@ -48,6 +48,62 @@ export function noise(x: number, z: number): number {
   return (h(xi, zi) * (1 - ux) + h(xi + 1, zi) * ux) * (1 - uz) + (h(xi, zi + 1) * (1 - ux) + h(xi + 1, zi + 1) * ux) * uz;
 }
 
+/**
+ * The plain edge of a slab where another can stand against it, as a dressed face: the kit's `edge_flush` faces into the slab
+ * and is baked dark, so where the neighbour has turned away (or stands at another height) the slab showed a dark slot down
+ * its side. This one faces out, like the cornice's own faces, with a lit arris, a shadowed joint under it and a face that
+ * darkens towards its foot; where the neighbour does stand against it, the two faces meet back to back and neither shows.
+ * The attributes keep the kit's array types, so the face merges with the rest of M_stone.
+ */
+export const FLUSH_ROWS: readonly { y: number; shade: number }[] = [
+  { y: 0, shade: 0.66 },
+  { y: -0.035, shade: 0.62 },
+  { y: -0.05, shade: 0.36 },
+  { y: -0.075, shade: 0.5 },
+  { y: -0.6, shade: 0.4 },
+];
+export function flushFace(like: THREE.BufferGeometry): THREE.BufferGeometry {
+  const rows = FLUSH_ROWS;
+  const n = rows.length * 2;
+  const g = new THREE.BufferGeometry();
+  const values: Record<string, (x: number, r: (typeof rows)[number]) => number[]> = {
+    position: (x, r) => [x, r.y, -2],
+    normal: () => [0, 0, -1],
+    uv: (x, r) => [-x / 3, 1 - r.y / 3],
+    // (the occlusion map: the strip the cornice's lower face uses, which is lit)
+    uv1: (x) => [0.95, 0.237 + ((x + 2) / 4) * (0.996 - 0.237)],
+    color: (_x, r) => [r.shade, r.shade, r.shade * 0.985, 1],
+  };
+  for (const [name, attr] of Object.entries(like.attributes) as [string, THREE.BufferAttribute][]) {
+    const make = values[name];
+    if (!make) continue;
+    const Arr = attr.array.constructor as new (n: number) => THREE.TypedArray;
+    const out = new THREE.BufferAttribute(new Arr(n * attr.itemSize), attr.itemSize, attr.normalized);
+    rows.forEach((r, i) =>
+      [-2, 2].forEach((x, k) => {
+        const v = make(x, r);
+        for (let c = 0; c < attr.itemSize; c++) out.setComponent(i * 2 + k, c, v[c] ?? 1);
+      }),
+    );
+    g.setAttribute(name, out);
+  }
+  const index: number[] = [];
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const a = i * 2; // (x -2, upper row), a + 1 (x 2, upper), a + 2 (x -2, lower), a + 3 (x 2, lower); seen from -z, x runs right to left
+    index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+  g.setIndex(index);
+  if (like.index) {
+    const IdxArr = like.index.array.constructor as new (n: number) => THREE.TypedArray;
+    const arr = new IdxArr(index.length);
+    index.forEach((v, i) => (arr[i] = v));
+    g.setIndex(new THREE.BufferAttribute(arr, 1));
+  }
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return g;
+}
+
 export class Kit {
   private readonly pieces = new Map<string, THREE.Object3D>();
   /** One material per name, per occlusion map and per use of vertex colours, shared by every file. */
@@ -112,6 +168,8 @@ export class Kit {
         if (o.name && o !== gltf.scene) kit.pieces.set(o.name, o);
       });
     });
+    const flush = kit.pieces.get('edge_flush') as THREE.Mesh | undefined;
+    if (flush?.isMesh) flush.geometry = flushFace(flush.geometry);
     return kit;
   }
 

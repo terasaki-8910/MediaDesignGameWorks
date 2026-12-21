@@ -60,6 +60,17 @@ export const turningExposure = (axis: 'x' | 'y' | 'z'): number => (axis === 'y' 
 export const TURN_TONE = (SIDE_TOP_TONE + TOP_TONE) / 2;
 /** Paving tops are cut at every PAVING_CELL metres of the texture's own repeat (the kit's slab_top is cut 8 x 8 in a 4 m cell), so the colour can vary by place. */
 export const PAVING_CELL = 2;
+/**
+ * The coping: every stone or paving box that keeps its walls (not a fold about x or z, not a mass with a cornice) has a lip along its top
+ * edge, COPING_H tall and COPING_OUT proud, a little lighter than the wall (COPING_TONE) and closed underneath in shadow (COPING_UNDER_TONE),
+ * its top a hair under the box's. Without it a top and the wall under it were one surface where the light did not part them, and two
+ * boxes side by side read as one. It goes into the stone mesh: no draw call is added (COPING_VERTS vertices a box).
+ */
+export const COPING_H = 0.18;
+export const COPING_OUT = 0.06;
+export const COPING_TONE = 1.25;
+export const COPING_UNDER_TONE = 0.18;
+export const COPING_VERTS = 4 * 4 + 4 + 4 * 4;
 /** A mass whose top is more than STOREY_FROM metres above the haze level (y = 0) and which is at least STOREY_MIN tall gets storeys: bands, and for stone a cornice. */
 export const STOREY_FROM = 10;
 export const STOREY_MIN = 3;
@@ -348,6 +359,22 @@ export function addBox(sets: BoxSets, b: BoxDef, drawMin: number = b.min[1], o: 
   for (const f of ['+x', '-x', '+z', '-z'] as const) if (faces.has(f)) pavingFace(sets.paving, f, r, y0, y1, ou, ov, flat ?? SIDE_TOP_TONE);
   const kind = o.storeys ? hasStoreys(b, drawMin) : null;
   if (kind) storeys(sets, r, y0, y1, e, ou, ov, kind === 'stone');
+  if (flat === null && kind !== 'stone' && y1 - y0 >= COPING_H * 2) coping(sets.stone, r, y1, e, ou, ov);
+}
+
+/** The lip along a box's top edge (see COPING_H): four walls, the shadowed underside, and the top as a ring a hair under the box's. */
+function coping(stone: Acc, r: Rect, y1: number, e: (n: V3) => number, ou: number, ov: number): void {
+  const c: Rect = { x0: r.x0 - COPING_OUT, x1: r.x1 + COPING_OUT, z0: r.z0 - COPING_OUT, z1: r.z1 + COPING_OUT };
+  const top = y1 - 0.01;
+  walls(stone, c, [top, y1 - COPING_H], (n, y) => Math.min(0.9, wallTone(y1, y, e(n)) * COPING_TONE), ou, ov);
+  lid(stone, c, y1 - COPING_H, false, COPING_UNDER_TONE, ou, ov);
+  const ring: Rect[] = [
+    { x0: c.x0, x1: c.x1, z0: c.z0, z1: r.z0 },
+    { x0: c.x0, x1: c.x1, z0: r.z1, z1: c.z1 },
+    { x0: c.x0, x1: r.x0, z0: r.z0, z1: r.z1 },
+    { x0: r.x1, x1: c.x1, z0: r.z0, z1: r.z1 },
+  ];
+  for (const q of ring) lid(stone, q, top, true, SIDE_TOP_TONE + 0.25, ou, ov);
 }
 
 /**

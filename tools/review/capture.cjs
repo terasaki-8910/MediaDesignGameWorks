@@ -1,14 +1,15 @@
 // Review pictures for one build, taken by .github/workflows/review-shots.yml (or by hand: `npm run build && npm run preview`, then
 // `REVIEW_OUT=<dir> node tools/review/capture.cjs`). Unlike the e2e scripts this asserts nothing: it saves what each part of the game
 // looks like, so a change to the look can be compared before and after in a machine without a browser of its own.
-// REVIEW_ONLY=area1,proto,area3,final,swing picks the parts (all by default).
+// REVIEW_ONLY=area1,proto,area3,final,swing,close,tone picks the parts (all by default). `tone` takes area 1's shots at 1600 x 900 in PNG for
+// tools/tone.py and tools/walls.py: as built, with the atmosphere before the 2026-12 aerial perspective (?bgtune=), and the facing masks.
 const fs = require('node:fs');
 const path = require('node:path');
 const { describeBackend, launch } = require('../../tests/e2e/browser.cjs');
 
 const BASE = process.env.BASE_URL ?? 'http://localhost:4173/';
 const OUT = process.env.REVIEW_OUT ?? path.resolve(__dirname, '..', '..', 'artifacts', 'review');
-const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,close').split(',').map((s) => s.trim()));
+const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,close,tone').split(',').map((s) => s.trim()));
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -153,6 +154,29 @@ const ONLY = new Set((process.env.REVIEW_ONLY ?? 'area1,proto,area3,final,swing,
       console.log(`  ${part} failed: ${e.message}`);
     }
     await page.close();
+  }
+
+  // the measures' shots: area 1's ten (with the character's two), as tools/tone.py and tools/walls.py read them
+  if (ONLY.has('tone')) {
+    for (const [dir, extra] of [['now', ''], ['before', '&bgtune=sink:0.12,aerial:0'], ['facing', '&bgdebug=facing']]) {
+      const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+      page.setDefaultTimeout(240000);
+      try {
+        await page.goto(`${BASE}?shots=1&char=1${extra}`, { waitUntil: 'load' });
+        await page.waitForFunction(() => window.__shots && window.__shots.ready(), null, { timeout: 180000 });
+        const ids = await page.evaluate(() => window.__shots.list().map((x) => x.id));
+        fs.mkdirSync(path.join(OUT, 'tone', dir), { recursive: true });
+        for (let i = 0; i < ids.length; i++) {
+          await page.evaluate((id) => window.__shots.show(id), ids[i]);
+          fs.writeFileSync(path.join(OUT, 'tone', dir, `${String(i + 1).padStart(2, '0')}-${ids[i]}.png`), await page.screenshot());
+        }
+        log.push(`tone/${dir} (${ids.length})`);
+        console.log(`  tone/${dir}: ${ids.length}`);
+      } catch (e) {
+        console.log(`  tone/${dir} failed: ${e.message}`);
+      }
+      await page.close();
+    }
   }
 
   fs.writeFileSync(path.join(OUT, 'index.txt'), `${log.join('\n')}\n`);

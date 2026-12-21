@@ -687,7 +687,7 @@ export class OpenGame {
     this.updateStatus();
     if (kind === 'keystone') {
       this.sound.chime();
-      this.hud.toast(`${this.world.objectiveDef(id)?.label?.ja ?? this.ksName} ${this.world.keystones} / ${this.keystoneTotal}`, (this.level.keystoneName?.en ?? 'keystone').toUpperCase());
+      this.hud.toast(`${this.ksName} ${this.world.keystones} / ${this.keystoneTotal}`, (this.level.keystoneName?.en ?? 'keystone').toUpperCase());
     } else {
       this.sound.select();
       this.hud.toast(`折り鶴 ${this.world.collected.size - this.world.keystones} / ${this.craneTotal}`, 'PAPER CRANE');

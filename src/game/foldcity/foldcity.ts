@@ -39,8 +39,12 @@ export interface Background {
  * warm stone against blue-grey slate). They leave little room: most of these numbers sit within a few percent of where one of the checks fails.
  * `?bgtune=` tries other numbers without a build.
  */
+/**
+ * The background's atmosphere. 2026-12: the aerial perspective (aerial, aerialScale) and a deeper sink, so that the city under
+ * the walkways steps back with distance instead of lying at one depth like a map.
+ */
 export const ATMOSPHERE: AtmosphereParams = {
-  density: 1 / 560, power: 5, tail: 470, tailPower: 2.2, strength: 1, gain: 0.42, saturation: 0.74, lift: 0, sink: 0.12, base: 0,
+  density: 1 / 560, power: 5, tail: 470, tailPower: 2.2, strength: 1, gain: 0.42, saturation: 0.74, lift: 0, sink: 0.2, base: 0, aerial: 0.3, aerialScale: 300,
   // no floor under the darks: the tone mapping's toe is undone instead, and the shade is lit by the sky. `chroma` gives
   // the city the saturation it has in the scene (the tone mapping leaves darks more saturated: brown stone, strong blue slate)
   toe: 0, knee: 6, untoe: 1, chroma: 1, skyShade: 2.2, skySun: 2.32, skyLo: 0.1, skyUp: 1, occ: 0.9, occShade: 0.32, occTop: 0.8, downLift: 0.5, canyon: 0.7, shadow: 0.5,

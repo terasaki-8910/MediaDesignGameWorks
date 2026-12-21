@@ -62,7 +62,7 @@ jobs:
             mkdir -p "$dir" && cd "$dir" && git init -b claude/review-shots && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd -
           fi
           mkdir -p "$dir/$BRANCH/$short"
-          cp "$REVIEW_OUT"/* "$dir/$BRANCH/$short/"
+          cp -r "$REVIEW_OUT"/* "$dir/$BRANCH/$short/"
           cd "$dir"
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898699+github-actions[bot]@users.noreply.github.com" commit -m "review shots for $BRANCH at $short" || exit 0
